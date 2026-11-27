@@ -121,6 +121,8 @@ export interface GitStatusDto {
 export interface GitSyncResultDto {
   success: boolean
   message?: string | null
+  /** Why a pull failed; null on success or for failures without a specific reason. */
+  reason?: 'CONFLICTS' | 'NO_UPSTREAM' | 'DIVERGED' | 'OVERWRITE_BLOCKED' | null
   steps: string[]
   status: GitStatusDto
 }

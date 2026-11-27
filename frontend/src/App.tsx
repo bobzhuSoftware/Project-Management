@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { extractError, gitApi, launchesApi, projectsApi } from './api'
+import { extractError, extractErrorCode, gitApi, launchesApi, projectsApi } from './api'
 import type { GitStatusDto, LaunchDto, ProjectCommandDto, ProjectDto } from './types'
 import { ProjectTable } from './components/ProjectTable'
 import { ProjectFormModal } from './components/ProjectFormModal'
@@ -153,7 +153,7 @@ export function App() {
     }
     catch (e) {
       // A run the user stopped themselves is not an error worth a dialog.
-      if (extractError(e).includes('was stopped for')) { await refresh() }
+      if (extractErrorCode(e) === 'COMMAND_CANCELLED') { await refresh() }
       else showError(`${command.name} failed: ${p.name}`, e)
     }
     finally { setBusyId(null) }

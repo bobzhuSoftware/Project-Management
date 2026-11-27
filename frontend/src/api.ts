@@ -121,10 +121,24 @@ const logsBasePath = (kind: LogKind, id: string) =>
 
 export const logSourceApi = logsApi
 
+/** Mirrors the backend's com.pm.config.ErrorCode, returned as `code` in every API error body. */
+export type ApiErrorCode =
+  | 'NOT_FOUND' | 'BAD_REQUEST' | 'CONFLICT'
+  | 'COMMAND_FAILED' | 'COMMAND_CANCELLED' | 'COMMAND_TIMEOUT'
+  | 'INTERNAL'
+
+interface ApiErrorBody { code?: ApiErrorCode; error?: string }
+
 export function extractError(err: unknown): string {
   if (axios.isAxiosError(err)) {
-    const data = err.response?.data as { error?: string } | undefined
+    const data = err.response?.data as ApiErrorBody | undefined
     return data?.error || err.message
   }
   return err instanceof Error ? err.message : String(err)
+}
+
+/** The API error code, or undefined for network errors / non-API failures. */
+export function extractErrorCode(err: unknown): ApiErrorCode | undefined {
+  if (!axios.isAxiosError(err)) return undefined
+  return (err.response?.data as ApiErrorBody | undefined)?.code
 }

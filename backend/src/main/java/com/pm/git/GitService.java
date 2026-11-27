@@ -282,11 +282,11 @@ public class GitService {
         try {
             GitStatusDto pre = computeStatus(p, false);
             if (pre.conflicting > 0) {
-                return GitSyncResultDto.fail(
+                return GitSyncResultDto.fail(GitSyncResultDto.Reason.CONFLICTS,
                         "Repository has unresolved merge conflicts. Resolve them manually first.", steps, pre);
             }
             if (!pre.hasUpstream) {
-                return GitSyncResultDto.fail(
+                return GitSyncResultDto.fail(GitSyncResultDto.Reason.NO_UPSTREAM,
                         "Branch has no upstream to pull from.", steps, pre);
             }
 
@@ -307,10 +307,13 @@ public class GitService {
             GitStatusDto curr = computeStatus(p, false);
             cache.put(projectId, new CachedStatus(curr, Instant.now()));
             String msg = e.getMessage();
+            GitSyncResultDto.Reason reason = null;
             if (msg != null && msg.contains("Not possible to fast-forward")) {
+                reason = GitSyncResultDto.Reason.DIVERGED;
                 msg = "Local and remote branches have diverged \u2014 fast-forward pull not possible. "
                         + "Commit or stash your local commits and merge/rebase manually.";
             } else if (e.fullOutput != null && e.fullOutput.contains("would be overwritten by merge")) {
+                reason = GitSyncResultDto.Reason.OVERWRITE_BLOCKED;
                 List<String> blocked = parseOverwrittenFiles(e.fullOutput);
                 if (!blocked.isEmpty()) {
                     StringBuilder sb = new StringBuilder(
@@ -324,7 +327,7 @@ public class GitService {
                     msg = sb.toString();
                 }
             }
-            return GitSyncResultDto.fail(msg, steps, curr);
+            return GitSyncResultDto.fail(reason, msg, steps, curr);
         }
     }
 

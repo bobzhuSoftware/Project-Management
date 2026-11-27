@@ -173,8 +173,7 @@ export function GitSyncModal({ project, status, mode = 'sync', onClose, onGoSync
     if (ok) handlePull(true)
   }
 
-  const overwriteBlocked =
-    !!result && !result.success && (result.message ?? '').includes('would be overwritten')
+  const overwriteBlocked = !!result && !result.success && result.reason === 'OVERWRITE_BLOCKED'
 
   const handleClose = () => onClose(!!result?.success)
 
