@@ -4,7 +4,8 @@ import { BuildBadge } from './BuildBadge'
 
 interface Props {
   projects: ProjectDto[]
-  busyId: string | null
+  /** Ids of projects / launches with an operation in flight. */
+  busy: ReadonlySet<string>
   gitStatus: Record<string, GitStatusDto | undefined>
   gitLoading: Record<string, boolean>
   onStart: (l: LaunchDto) => void
@@ -206,7 +207,7 @@ function aggregateStatus(p: ProjectDto): ProjectStatus {
   return 'STOPPED'
 }
 
-export function ProjectTable({ projects, busyId, gitStatus, gitLoading, onStart, onStop, onShowWifi, onShowShare, onShowBuilds, onRunCommand, onStopCommand, onOpenCommandLogs, onEdit, onDelete, onLogs, onSync, onShowPull, onShowChanges, onGitRefresh, onReorder, onOpenFolder }: Props) {
+export function ProjectTable({ projects, busy, gitStatus, gitLoading, onStart, onStop, onShowWifi, onShowShare, onShowBuilds, onRunCommand, onStopCommand, onOpenCommandLogs, onEdit, onDelete, onLogs, onSync, onShowPull, onShowChanges, onGitRefresh, onReorder, onOpenFolder }: Props) {
   const dragItem = useRef<number | null>(null)
   const dragOverItem = useRef<number | null>(null)
   const [dragIdx, setDragIdx] = useState<number | null>(null)
@@ -291,7 +292,7 @@ export function ProjectTable({ projects, busyId, gitStatus, gitLoading, onStart,
         {projects.map((p, idx) => {
           const launches = p.launches ?? []
           const agg = aggregateStatus(p)
-          const projBusy = busyId === p.id
+          const projBusy = busy.has(p.id)
           const isOpen = !collapsed.has(p.id)
           // Single-launch projects render as one compact row (no tree, no child).
           const single = launches.length === 1
@@ -299,7 +300,7 @@ export function ProjectTable({ projects, busyId, gitStatus, gitLoading, onStart,
           const onlyRunning = !!only && (only.status === 'RUNNING' || only.status === 'ATTACHED')
           const onlyExternal = !!only && only.status === 'EXTERNAL'
           const onlyStoppable = onlyRunning || onlyExternal
-          const onlyBusy = !!only && busyId === only.id
+          const onlyBusy = !!only && busy.has(only.id)
           return (
             <Fragment key={p.id}>
             <tr
@@ -395,7 +396,7 @@ export function ProjectTable({ projects, busyId, gitStatus, gitLoading, onStart,
               const running = l.status === 'RUNNING' || l.status === 'ATTACHED'
               const external = l.status === 'EXTERNAL'
               const stoppable = running || external
-              const busy = busyId === l.id
+              const launchBusy = busy.has(l.id)
               return (
                 <tr key={l.id} className="launch-row">
                   <td className="launch-indent"></td>
@@ -426,12 +427,12 @@ export function ProjectTable({ projects, busyId, gitStatus, gitLoading, onStart,
                   <td></td>
                   <td className="actions">
                     {!running && !external && (
-                      <button className="success" disabled={busy} onClick={() => onStart(l)}>Start</button>
+                      <button className="success" disabled={launchBusy} onClick={() => onStart(l)}>Start</button>
                     )}
                     {stoppable && (
-                      <button className="danger" disabled={busy} onClick={() => onStop(l)}>Stop</button>
+                      <button className="danger" disabled={launchBusy} onClick={() => onStop(l)}>Stop</button>
                     )}
-                    <button disabled={busy} onClick={() => onLogs(l, p.name)}>Logs</button>
+                    <button disabled={launchBusy} onClick={() => onLogs(l, p.name)}>Logs</button>
                   </td>
                   <td className="row-spacer"></td>
                 </tr>
@@ -447,7 +448,7 @@ export function ProjectTable({ projects, busyId, gitStatus, gitLoading, onStart,
       if (!p) return null
       const anyRunning = (p.launches ?? []).some(l => l.status === 'RUNNING' || l.status === 'ATTACHED')
       const anyCommandRunning = (p.commands ?? []).some(c => c.running)
-      const menuBusy = busyId === p.id
+      const menuBusy = busy.has(p.id)
       const run = (fn: () => void) => { closeMenu(); fn() }
       return (
         <>
