@@ -177,6 +177,9 @@ td.actions button { margin-right: 6px; }
 .message-dialog-icon { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 50%; font-size: 13px; font-weight: 700; flex-shrink: 0; }
 .message-dialog.success .message-dialog-icon { background: rgba(74, 222, 128, 0.18); color: var(--green); }
 .message-dialog.error .message-dialog-icon { background: rgba(248, 113, 113, 0.18); color: var(--red); }
+.message-dialog.confirm .message-dialog-icon { background: rgba(251, 191, 36, 0.18); color: var(--amber); }
+/* Confirmations can be raised from inside another modal, so they always stack on top. */
+.confirm-backdrop { z-index: 60; }
 .message-dialog-text { margin: 0; font-size: 13px; line-height: 1.5; color: var(--text); white-space: pre-wrap; word-break: break-word; }
 .message-dialog-detail { margin: 12px 0 0; padding: 10px; background: var(--bg); border: 1px solid var(--border); border-radius: 4px; font-family: 'Consolas', monospace; font-size: 12px; line-height: 1.4; max-height: 300px; overflow: auto; white-space: pre-wrap; word-break: break-word; color: var(--muted); }
 

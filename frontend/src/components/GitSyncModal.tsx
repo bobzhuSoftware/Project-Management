@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { GitFileChange, GitStatusDto, GitSyncResultDto, LaunchDto, ProjectCommandDto, ProjectDto } from '../types'
 import { extractError, gitApi } from '../api'
+import { useConfirm } from '../hooks/useConfirm'
 
 interface Props {
   project: ProjectDto
@@ -63,6 +64,7 @@ function diffLineClass(line: string): string {
 }
 
 export function GitSyncModal({ project, status, mode = 'sync', onClose, onGoSync, onRefresh, onPulled, staleBuilds = [], buildsBusy = false, onRunBuild }: Readonly<Props>) {
+  const confirm = useConfirm()
   const [message, setMessage] = useState('chore: sync from Project Management')
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<GitSyncResultDto | null>(null)
@@ -165,11 +167,13 @@ export function GitSyncModal({ project, status, mode = 'sync', onClose, onGoSync
     }
   }
 
-  const handleForcePull = () => {
-    const ok = window.confirm(
-      'Force pull will discard your local changes to the blocking file(s) and '
-      + 'overwrite them with the remote version. Continue?'
-    )
+  const handleForcePull = async () => {
+    const ok = await confirm({
+      title: 'Force pull?',
+      message: 'The blocking file(s) are replaced with the remote version: local changes to them are discarded '
+        + 'and untracked ones are deleted. Other local changes and your commits are kept.',
+      confirmLabel: 'Force pull', danger: true,
+    })
     if (ok) handlePull(true)
   }
 

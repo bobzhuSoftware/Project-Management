@@ -16,6 +16,7 @@ import { Sidebar, categoryTitle, type CategoryFilter, type SidebarMode } from '.
 import { useProjects } from './hooks/useProjects'
 import { useGitStatus } from './hooks/useGitStatus'
 import { useBusy } from './hooks/useBusy'
+import { useConfirm } from './hooks/useConfirm'
 
 const VALID_CATEGORIES: CategoryFilter[] = ['ALL', 'APPLICATION', 'DATABASE', 'SCRIPT', 'OTHER']
 const SIDEBAR_MODE_KEY = 'pm.sidebarMode'
@@ -45,6 +46,7 @@ export function App() {
   const { projects, error, refresh } = useProjects()
   const { gitStatus, gitLoading, fetchGitStatus, refreshAllGit } = useGitStatus(projects)
   const { busy, runBusy } = useBusy()
+  const confirm = useConfirm()
   const [modal, setModal] = useState<Modal | null>(null)
   const [logsFor, setLogsFor] = useState<{ source: LogSource; projectName: string } | null>(null)
   const [dialog, setDialog] = useState<DialogState | null>(null)
@@ -97,12 +99,22 @@ export function App() {
     }
   })
   const handleStopCommand = async (projectId: string, command: ProjectCommandDto) => {
-    if (!confirm(`Stop "${command.name}"? Its process and all child processes will be killed.`)) return
+    const ok = await confirm({
+      title: `Stop "${command.name}"?`,
+      message: 'Its process and all child processes will be killed.',
+      confirmLabel: 'Stop', danger: true,
+    })
+    if (!ok) return
     try { await projectsApi.stopCommand(projectId, command.id); await refresh() }
     catch (e) { showError(`Failed to stop: ${command.name}`, e) }
   }
   const handleDelete = async (p: ProjectDto) => {
-    if (!confirm(`Delete "${p.name}"?`)) return
+    const ok = await confirm({
+      title: `Delete "${p.name}"?`,
+      message: 'The project, its launches, commands and build history are removed from PM. Files on disk are not touched.',
+      confirmLabel: 'Delete', danger: true,
+    })
+    if (!ok) return
     await runBusy(p.id, async () => {
       try { await projectsApi.remove(p.id); await refresh() }
       catch (e) { showError(`Failed to delete: ${p.name}`, e) }
