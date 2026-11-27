@@ -14,18 +14,18 @@
 | P0-3 | 🔴 | 托管项目日志无清理、跨天归档错位 | 1 | ✅ |
 | P0-4 | 🔴 | 3 秒全量轮询过重 | 3 | ⬜ |
 | P0-5 | 🔴 | `statusOf` 读操作带副作用 | 1 | ✅ |
-| P1-1 | 🟠 | Schema 管理统一到 Flyway | 2 | ⬜ |
-| P1-2 | 🟠 | 消除重复代码（进程构建 / 日志控制器 / PowerShell 调用） | 2 | ⬜ |
-| P1-3 | 🟠 | 拆分超大类 | 3 | ⬜ |
+| P1-1 | 🟠 | Schema 管理统一到 Flyway | 2 | ✅ |
+| P1-2 | 🟠 | 消除重复代码（进程构建 / 日志控制器 / PowerShell 调用） | 2 | ✅ |
+| P1-3 | 🟠 | 拆分超大类 | 3 | 🚧 |
 | P1-4 | 🟠 | 前端状态管理整理 | 3 | ⬜ |
-| P1-5 | 🟠 | 统一错误模型（错误码） | 2 | ⬜ |
-| P2-1 | 🟡 | 补关键单元测试 | 2 | ⬜ |
+| P1-5 | 🟠 | 统一错误模型（错误码） | 2 | ✅ |
+| P2-1 | 🟡 | 补关键单元测试 | 2 | ✅ |
 | P2-2 | 🟡 | 修复 `npm run lint` | 1 | ✅ |
 | P2-3 | 🟡 | 构建产物移出版本库 | 1 | ✅ |
 | P2-4 | 🟡 | 依赖升级 | 4 | ⬜ |
 | P2-5 | 🟡 | 提交信息规范 | 1 | ✅ |
 | P2-6 | 🟡 | 数据目录与备份 | 4 | ⬜ |
-| P2-7 | 🟡 | 配置拆分 dev / tray profile | 2 | ⬜ |
+| P2-7 | 🟡 | 配置拆分 dev / tray profile | 2 | ✅ |
 | P2-8 | 🟡 | 日志 I/O 小优化 | 3 | ⬜ |
 | P3-1 | 🟢 | 统一确认弹窗 | 4 | ⬜ |
 | P3-2 | 🟢 | 日志面板增强 | 4 | ⬜ |
@@ -57,6 +57,24 @@
 | 附带 | `GlobalExceptionHandler` 对 500 记录完整堆栈（此前 500 在日志中不可见）；`stop` 清理运行时记录时改走容错的 `deleteRuntimeRecordIfPid`，避免与退出回调并发删除时报 500。 |
 
 验证：`mvn test`（新增 `LogRetentionServiceTest`）、`npm run lint`、`npm run build` 均通过。另起一个隔离实例做端到端验证（临时数据库与日志目录，端口 8095）：在 A 停止（耗时约 17s）期间启动 B 仅需约 0.05s；同一 launch 并发启动时一个成功、另一个返回 409；进程自然退出后状态为 STOPPED 且无 pid；启动时成功清理了 30 天前的日志文件。
+
+### 批次 2（2026-11-27）
+
+| ID | 实际改动 |
+|----|----------|
+| P1-1 | 引入 Flyway。`V1__baseline.sql` 与 Hibernate 生成的结构一致，且写成幂等（`IF NOT EXISTS`）；配合 `baseline-version: 0`，旧库上也会执行 V1，自动补齐历史上新增的列。V2–V5 为 Java 迁移（`db.migration` 包）：V2 删除枚举 CHECK 约束（reach / category / stack / status，此后新增枚举值不再需要迁移），V3–V5 由原来的 3 个 legacy ApplicationRunner 迁移改写而来。删除 `schema.sql`、`schema-create.sql` 和 4 个 Migration 类。**与原计划不同**：`ddl-auto` 设为 `none` 而不是 `validate`（某台机器的库结构略有差异时不至于直接启动失败），改由 `SchemaMatchesEntitiesTest` 在测试中跑 Flyway 并执行 Hibernate `validate`；`LegacyDatabaseUpgradeTest` 覆盖旧模型数据库的升级。 |
+| P2-7 | 新增 `application-dev.yml`（DevTools、H2 console、`com.pm: DEBUG`），由 `start-dev.ps1` 设置 `SPRING_PROFILES_ACTIVE=dev` 启用；托盘模式不带 profile（INFO 日志、无 H2 console）。**与原计划不同**：CORS 配置不能删——Vite 代理只改写 Host，浏览器在 POST/PUT 时仍会带上 `Origin: <vite 地址>`。 |
+| P1-5 | 错误响应统一为 `{code, error}`（`ErrorCode` 枚举），命令失败 / 取消 / 超时各有专门的 code，HTTP 状态码保持不变。`GitSyncResultDto` 新增 `reason`（CONFLICTS / NO_UPSTREAM / DIVERGED / OVERWRITE_BLOCKED）。前端新增 `extractErrorCode()`，去掉了两处按文案判断的代码（`'was stopped for'`、`'would be overwritten'`）。 |
+| P1-2 | `ShellCommandFactory` 统一构建 launch 启停命令和项目命令（UTF-8 包装、传递 cmd 退出码、环境变量、JAVA_HOME/NODE_HOME）；stop 命令改为 stdin=NUL 且丢弃输出，含 `pause` 的停止脚本不再卡满 20s。`LogFileService` 抽出日志文件相关逻辑，两个日志 Controller 变成薄封装，非法文件名改为返回 JSON 400。`PortUtils` 统一使用 `runPowerShell`（返回前会等输出读完），并删除两个未使用的方法。GitService 自己的 git 命令执行逻辑留到 P1-3 再处理。 |
+| P2-1 | 将 `LocalProxyServer` 中纯函数性质的请求头处理移到 `HttpHead`（P1-3 的第一步），新增 `HttpHeadTest`、`BuildFreshnessTest`、`GitOutputParsingTest`、`PortUtilsTest`、`SlugsTest`。后端测试共 33 个，全部通过。 |
+
+验证：
+- 每项都先在临时副本中构建并运行测试，避免触发正在运行的 dev 实例的 DevTools 热重启；之后用隔离实例（端口 8095）做端到端验证。
+- Flyway：在真实数据库的副本（H2 `SCRIPT` 导出）上做了预演，迁移前后通过 API 读出的项目、启动项、命令、构建记录、设置、规则完全一致，增删改和启停也都正常。迁移前的数据库导出已作为备份保存在会话目录中。
+- Profile：不带 profile 时 `/h2-console` 返回 404，`dev` 下返回 200。
+- 重构：端口识别、带 `pause` 的停止脚本（1.7s 完成）、按端口兜底结束进程、退出码传递（`exit 3` → `COMMAND_FAILED`）、日志历史 / 读取 / 下载 / 归档流、非法文件名都已验证；代理实际转发一次请求，验证 Host 改写、Origin 删除、`Connection: close`。
+
+**注意**：正在运行的 dev 实例要重启后才会用上这批改动；重启时 Flyway 会在真实数据库上执行 V1–V5（已在副本上预演过）。
 
 ---
 
@@ -143,7 +161,7 @@
 **方案**
 1. 引入 `flyway-core`。
 2. 以当前生产库结构导出为 `V1__baseline.sql`，配置 `baseline-on-migrate: true`。
-3. 删除 `schema.sql` / `schema-create.sql` 的初始化、4 个 Migration 类；`ddl-auto` 改为 `validate`。
+3. 删除 `schema.sql` / `schema-create.sql` 的初始化、4 个 Migration 类；`ddl-auto` 改为 `validate`。（实际：改为 `none`，由测试执行 validate，见实施记录。）
 4. 之后所有结构变更新增 `V{n}__xxx.sql`。
 
 **验收**：全新空库与现有库都能启动；`ddl-auto: validate` 通过。
@@ -246,7 +264,7 @@
 ### P2-7 配置拆分 dev / tray profile
 
 `application.yml` 中 devtools、`h2.console.enabled`、`com.pm: DEBUG` 在 tray 模式下同样生效。
-方案：拆为 `application.yml`（公共）+ `application-dev.yml` + `application-tray.yml`，在 `start-dev.ps1` / `start-tray.ps1` 中指定 `--spring.profiles.active`。CORS 配置在使用 Vite 代理时其实不需要，可以一并清理。
+方案：拆为 `application.yml`（公共）+ `application-dev.yml` + `application-tray.yml`，在 `start-dev.ps1` / `start-tray.ps1` 中指定 `--spring.profiles.active`。（实际：托盘模式直接使用默认配置，不需要单独的 tray profile；CORS 仍需保留，见实施记录。）
 
 ### P2-8 日志 I/O 小优化
 
