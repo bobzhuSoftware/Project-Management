@@ -39,6 +39,28 @@ function uptime(startedAt?: string | null): string {
   return `${h}h ${m % 60}m`
 }
 
+function formatBytes(n: number): string {
+  if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`
+  if (n < 1024 * 1024 * 1024) return `${Math.round(n / 1024 / 1024)} MB`
+  return `${(n / 1024 / 1024 / 1024).toFixed(1)} GB`
+}
+
+/** Uptime with the process tree's CPU / memory underneath while it runs. */
+function UptimeCell({ launch }: { launch: LaunchDto }) {
+  const cpu = launch.cpuPercent
+  const mem = launch.memoryBytes
+  const parts = [
+    cpu != null ? `CPU ${cpu < 10 ? cpu.toFixed(1) : Math.round(cpu)}%` : null,
+    mem != null ? formatBytes(mem) : null,
+  ].filter(Boolean)
+  return (
+    <td>
+      {uptime(launch.startedAt)}
+      {parts.length > 0 && <div className="usage" title="CPU (share of all cores) and memory of the process tree">{parts.join(' · ')}</div>}
+    </td>
+  )
+}
+
 interface PortItem { port: number; registered: boolean }
 
 function renderAddress(l: LaunchDto): JSX.Element | null {
@@ -358,7 +380,7 @@ export function ProjectTable({ projects, busy, gitStatus, gitLoading, onStart, o
                   <td><span className={`badge ${only.status}`}>{only.status}</span></td>
                   <td>{renderPorts(only, onlyRunning, onlyExternal)}</td>
                   <td>{only.pid ?? '-'}</td>
-                  <td>{uptime(only.startedAt)}</td>
+                  <UptimeCell launch={only} />
                 </>
               ) : (
                 <>
@@ -423,7 +445,7 @@ export function ProjectTable({ projects, busy, gitStatus, gitLoading, onStart, o
                   <td><span className={`badge ${l.status}`}>{l.status}</span></td>
                   <td>{renderPorts(l, running, external)}</td>
                   <td>{l.pid ?? '-'}</td>
-                  <td>{uptime(l.startedAt)}</td>
+                  <UptimeCell launch={l} />
                   <td></td>
                   <td className="actions">
                     {!running && !external && (

@@ -35,6 +35,10 @@ public class LaunchResponse {
     // Runtime
     public ProjectStatus status;
     public Long pid;
+    /** Share of all cores used by the launch's process tree since the previous poll; null until known. */
+    public Double cpuPercent;
+    /** Summed working set of the launch's process tree; null when not running or unknown. */
+    public Long memoryBytes;
     public Instant startedAt;
     public List<Integer> detectedPorts;
 

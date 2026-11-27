@@ -8,6 +8,7 @@ import com.pm.process.CommandCancelledException;
 import com.pm.process.CommandFailedException;
 import com.pm.process.CommandRunner;
 import com.pm.process.CommandTimeoutException;
+import com.pm.process.ProcessMetrics;
 import com.pm.process.ProcessSupervisor;
 import com.pm.git.GitPushHook;
 import com.pm.process.RuntimeStateRepository;
@@ -51,6 +52,7 @@ public class ProjectService {
     private final TunnelManager tunnels;
     private final BuildRecordService builds;
     private final AlertService alerts;
+    private final ProcessMetrics metrics;
 
     /**
      * One read-only transaction with launches and commands bulk-loaded, instead of ~10 short
@@ -417,6 +419,11 @@ public class ProjectService {
                 detected);
         r.address = buildAddress(l.getAlias());
         r.wifiAddress = buildWifiAddress(l);
+        if (r.pid != null) {
+            ProcessMetrics.Usage usage = metrics.sample(l.getId(), r.pid);
+            r.cpuPercent = usage.cpuPercent();
+            r.memoryBytes = usage.memoryBytes();
+        }
         tunnels.current(l.getId()).ifPresent(s -> {
             r.shareUrl = s.url();
             r.shareKey = s.key();

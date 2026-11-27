@@ -50,6 +50,10 @@ export interface LaunchDto {
   pid?: number | null
   startedAt?: string | null
   detectedPorts?: number[] | null
+  /** Share of all cores used by the launch's process tree since the previous poll. */
+  cpuPercent?: number | null
+  /** Summed working set of the launch's process tree, in bytes. */
+  memoryBytes?: number | null
   build?: BuildFreshnessDto | null
 }
 
