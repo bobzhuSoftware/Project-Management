@@ -31,11 +31,12 @@ export function useProjects(intervalMs = 3000) {
   }, [refresh])
 
   useEffect(() => {
-    poll()
+    // The first load always runs (even in a background tab); only the periodic poll pauses while hidden.
+    refresh()
     const t = setInterval(poll, intervalMs)
     document.addEventListener('visibilitychange', poll)
     return () => { clearInterval(t); document.removeEventListener('visibilitychange', poll) }
-  }, [poll, intervalMs])
+  }, [refresh, poll, intervalMs])
 
   return { projects, error, refresh }
 }
