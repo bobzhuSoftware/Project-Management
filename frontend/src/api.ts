@@ -103,9 +103,9 @@ export const logsApi = {
   streamUrl: (kind: LogKind, id: string) => `/api${logsBasePath(kind, id)}/stream`,
   history: (kind: LogKind, id: string) =>
     api.get<LogFileEntry[]>(`${logsBasePath(kind, id)}/history`).then(r => r.data),
-  historyContent: (kind: LogKind, id: string, filename: string) =>
+  historyContent: (kind: LogKind, id: string, filename: string, tail?: number) =>
     api.get<string>(`${logsBasePath(kind, id)}/history/${encodeURIComponent(filename)}`,
-      { responseType: 'text', transformResponse: x => x }).then(r => r.data),
+      { params: tail ? { tail } : undefined, responseType: 'text', transformResponse: x => x }).then(r => r.data),
   downloadLatestUrl: (kind: LogKind, id: string) => `/api${logsBasePath(kind, id)}/download`,
   latestContent: (kind: LogKind, id: string) =>
     api.get<string>(`${logsBasePath(kind, id)}/download`,

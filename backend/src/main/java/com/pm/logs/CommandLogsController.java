@@ -17,6 +17,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.Collections;
@@ -75,17 +76,23 @@ public class CommandLogsController {
         return logFiles.history(id);
     }
 
-    /** One archived file, streamed from disk (inline, or as an attachment with {@code download=true}). */
+    /**
+     * One archived file: streamed from disk (inline, or as an attachment with {@code download=true}),
+     * or only its last {@code tail} lines so the viewer stays fast on large logs.
+     */
     @GetMapping("/history/{filename}")
-    public ResponseEntity<Resource> historyFile(@PathVariable String id,
-                                                @PathVariable String filename,
-                                                @RequestParam(defaultValue = "false") boolean download) {
+    public ResponseEntity<?> historyFile(@PathVariable String id,
+                                         @PathVariable String filename,
+                                         @RequestParam(defaultValue = "false") boolean download,
+                                         @RequestParam(required = false) Integer tail) throws IOException {
         requireName(id);
         Path file = logFiles.resolve(id, filename);
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(UTF8_TEXT);
         if (download) {
             headers.setContentDispositionFormData("attachment", filename);
+        } else if (tail != null && tail > 0) {
+            return new ResponseEntity<>(String.join("\n", LogFileService.tailLines(file, tail)), headers, 200);
         }
         return new ResponseEntity<>(new FileSystemResource(file), headers, 200);
     }

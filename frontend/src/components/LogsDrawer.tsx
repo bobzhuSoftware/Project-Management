@@ -22,6 +22,32 @@ type Tab = 'live' | 'history'
 
 /** Without output for this long a running command is flagged as possibly stuck. */
 const IDLE_WARN_MS = 2 * 60 * 1000
+/** History files are shown from their end, this many lines at a time. */
+const HISTORY_PAGE = 2000
+
+const ERROR_LINE = /\b(ERROR|FATAL|SEVERE|FAILED|FAILURE)\b|Exception\b|\bError:/
+const WARN_LINE = /\bWARN(ING)?\b/
+
+function lineLevel(line: string): '' | 'error' | 'warn' {
+  if (ERROR_LINE.test(line)) return 'error'
+  if (WARN_LINE.test(line)) return 'warn'
+  return ''
+}
+
+/** Log lines with ERROR / WARN lines highlighted, narrowed to those containing {@code filter}. */
+function LogLines({ lines, filter }: { lines: string[]; filter: string }) {
+  const needle = filter.trim().toLowerCase()
+  const shown = needle ? lines.filter(l => l.toLowerCase().includes(needle)) : lines
+  if (needle && shown.length === 0) return <pre className="muted">No lines match "{filter.trim()}".</pre>
+  return (
+    <pre>
+      {shown.map((l, i) => {
+        const level = lineLevel(l)
+        return <div key={i} className={level ? `log-line ${level}` : 'log-line'}>{l || ' '}</div>
+      })}
+    </pre>
+  )
+}
 
 function formatSize(n: number): string {
   if (n < 1024) return `${n} B`
@@ -47,6 +73,8 @@ export function LogsDrawer({ source, projectName, command, onStopCommand, onClos
   const [selectedFile, setSelectedFile] = useState<string | null>(null)
   const [historyContent, setHistoryContent] = useState<string>('')
   const [historyLoading, setHistoryLoading] = useState(false)
+  const [historyTail, setHistoryTail] = useState(HISTORY_PAGE)
+  const [filter, setFilter] = useState('')
   const [now, setNow] = useState(() => Date.now())
   const paneRef = useRef<HTMLDivElement>(null)
   const pausedRef = useRef(false)
@@ -84,21 +112,30 @@ export function LogsDrawer({ source, projectName, command, onStopCommand, onClos
     logSourceApi.history(source.kind, source.id).then(setHistory).catch(() => setHistory([]))
   }, [source.id, source.kind, tab])
 
-  // Load selected file content.
+  // Load the tail of the selected file; "Load earlier lines" grows historyTail.
   useEffect(() => {
     if (tab !== 'history' || !selectedFile) { setHistoryContent(''); return }
     setHistoryLoading(true)
-    logSourceApi.historyContent(source.kind, source.id, selectedFile)
+    logSourceApi.historyContent(source.kind, source.id, selectedFile, historyTail)
       .then(text => setHistoryContent(text))
       .catch(e => setHistoryContent(`Failed to load: ${e}`))
       .finally(() => setHistoryLoading(false))
-  }, [source.id, source.kind, selectedFile, tab])
+  }, [source.id, source.kind, selectedFile, tab, historyTail])
 
   useEffect(() => {
     if (tab === 'live' && !pausedRef.current && paneRef.current) {
       paneRef.current.scrollTop = paneRef.current.scrollHeight
     }
-  }, [lines, tab])
+  }, [lines, tab, filter])
+
+  const historyLines = historyContent ? historyContent.split('\n') : []
+  // Fewer lines than requested means the whole file is shown.
+  const moreHistory = historyLines.length >= historyTail
+  const shownTotal = tab === 'live' ? lines.length : historyLines.length
+  const needle = filter.trim().toLowerCase()
+  const shownCount = needle
+    ? (tab === 'live' ? lines : historyLines).filter(l => l.toLowerCase().includes(needle)).length
+    : shownTotal
 
   const flashCopyStatus = (msg: string) => {
     setCopyStatus(msg)
@@ -217,11 +254,21 @@ export function LogsDrawer({ source, projectName, command, onStopCommand, onClos
             className={tab === 'history' ? 'tab active' : 'tab'}
             onClick={() => { setTab('history'); setSelectedFile(null) }}>History</button>
         </div>
+        <div className="log-filter">
+          <input
+            type="search"
+            placeholder="Filter lines…"
+            value={filter}
+            onChange={e => setFilter(e.target.value)}
+          />
+          {needle && <span className="muted">{shownCount} of {shownTotal} lines</span>}
+          <span className="log-legend"><span className="log-line error">error</span> <span className="log-line warn">warn</span></span>
+        </div>
         {tab === 'live' && (
           <div className="log-pane" ref={paneRef}>
             {lines.length === 0
               ? <pre className="muted">Waiting for logs… (connecting to stream — if the project isn't running, the most recent log file will be shown)</pre>
-              : <pre>{lines.join('\n')}</pre>}
+              : <LogLines lines={lines} filter={filter} />}
           </div>
         )}
         {tab === 'history' && (
@@ -233,7 +280,7 @@ export function LogsDrawer({ source, projectName, command, onStopCommand, onClos
                     <div
                       key={f.filename}
                       className={selectedFile === f.filename ? 'log-history-item selected' : 'log-history-item'}
-                      onClick={() => setSelectedFile(f.filename)}>
+                      onClick={() => { setSelectedFile(f.filename); setHistoryTail(HISTORY_PAGE) }}>
                       <div className="filename">{f.filename}</div>
                       <div className="meta">{formatSize(f.size)} · {new Date(f.modifiedAt).toLocaleString()}</div>
                     </div>
@@ -242,9 +289,17 @@ export function LogsDrawer({ source, projectName, command, onStopCommand, onClos
             <div className="log-pane log-history-content">
               {!selectedFile
                 ? <pre className="muted">Pick a file on the left to view its contents.</pre>
-                : historyLoading
+                : historyLoading && !historyContent
                   ? <pre className="muted">Loading…</pre>
-                  : <pre>{historyContent}</pre>}
+                  : <>
+                      {moreHistory && (
+                        <button className="log-load-more" disabled={historyLoading}
+                          onClick={() => setHistoryTail(t => t + HISTORY_PAGE)}>
+                          {historyLoading ? 'Loading…' : `Showing the last ${historyLines.length} lines — load earlier lines`}
+                        </button>
+                      )}
+                      <LogLines lines={historyLines} filter={filter} />
+                    </>}
             </div>
           </div>
         )}
