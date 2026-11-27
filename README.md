@@ -61,7 +61,7 @@ start-tray.cmd
 ```
 
 - First run builds the frontend and packages a fat jar automatically; later runs just launch the jar.
-- A tray icon appears near the clock. Double-click it (or right-click → **打开界面**) to open the UI; right-click → **退出** to stop.
+- A tray icon appears near the clock. Double-click it (or right-click → **Open**) to open the UI; right-click → **Quit** to stop PM and the projects it runs.
 - Runs on port 8090 with the same H2 database and logs as the dev flow.
 
 Rebuild after changing code:

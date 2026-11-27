@@ -23,7 +23,7 @@ public class V3__LegacyLaunches extends BaseJavaMigration {
             st.execute("ALTER TABLE projects ALTER COLUMN start_command SET NULL");
             st.executeUpdate(
                     "INSERT INTO launches (id, project_id, name, start_command, stop_command, reach, sort_order, created_at, updated_at) "
-                            + "SELECT p.id, p.id, '默认', p.start_command, "
+                            + "SELECT p.id, p.id, 'Default', p.start_command, "
                             + (MigrationSupport.columnExists(c, "PROJECTS", "STOP_COMMAND") ? "p.stop_command" : "NULL")
                             + ", 'LOCAL', 0, p.created_at, p.updated_at "
                             + "FROM projects p "

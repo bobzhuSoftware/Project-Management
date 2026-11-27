@@ -65,14 +65,13 @@ public class DesktopTray {
             return;
         }
         try {
-            // Swing JPopupMenu draws its own text with Java2D, so CJK labels render
-            // correctly regardless of the platform charset. The old AWT PopupMenu
-            // routed labels through the native Win32 menu and garbled them on some
-            // codepages.
+            // Swing JPopupMenu draws its own text with Java2D, so labels render correctly
+            // regardless of the platform charset (the old AWT PopupMenu garbled non-ASCII
+            // labels through the native Win32 menu on some codepages).
             JPopupMenu menu = new JPopupMenu();
-            JMenuItem open = new JMenuItem("打开界面");
+            JMenuItem open = new JMenuItem("Open");
             open.addActionListener(e -> openUi());
-            JMenuItem quit = new JMenuItem("退出");
+            JMenuItem quit = new JMenuItem("Quit");
             quit.addActionListener(e -> shutdown());
             menu.add(open);
             menu.addSeparator();

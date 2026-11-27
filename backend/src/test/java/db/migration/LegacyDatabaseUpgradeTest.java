@@ -42,7 +42,7 @@ class LegacyDatabaseUpgradeTest {
         try (Connection c = DriverManager.getConnection(URL, "sa", "");
              Statement st = c.createStatement()) {
             assertThat(rows(st, "SELECT id, name, start_command, stop_command, alias, reach FROM launches"))
-                    .containsExactly("p1|默认|start-dev.cmd|stop-dev.cmd|my-shop|LOCAL");
+                    .containsExactly("p1|Default|start-dev.cmd|stop-dev.cmd|my-shop|LOCAL");
             assertThat(rows(st, "SELECT launch_id, port FROM launch_ports")).containsExactly("p1|8080");
             assertThat(rows(st, "SELECT name, command, require_stopped FROM project_commands"))
                     .containsExactly("Clean|mvn clean|TRUE");
