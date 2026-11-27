@@ -1,0 +1,37 @@
+package com.pm.git;
+
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class GitOutputParsingTest {
+
+    @Test
+    void parsesNameStatusIncludingRenames() {
+        List<GitFileChange> files = GitService.parseNameStatus(
+                "A\tsrc/New.java\nD\told.txt\r\nM\tREADME.md\nR100\ta/Old.java\ta/Renamed.java\n\nbogus\n");
+
+        assertThat(files).extracting(f -> f.type + " " + f.path).containsExactly(
+                "ADDED src/New.java",
+                "DELETED old.txt",
+                "MODIFIED README.md",
+                "RENAMED a/Renamed.java");
+    }
+
+    @Test
+    void extractsOnlyTheFilesBlockingAMerge() {
+        String out = """
+                Updating 1a2b3c4..5d6e7f8
+                error: Your local changes to the following files would be overwritten by merge:
+                \tfrontend/src/App.tsx
+                \tbackend/pom.xml
+                Please commit your changes or stash them before you merge.
+                Aborting
+                """;
+
+        assertThat(GitService.parseOverwrittenFiles(out)).containsExactly("frontend/src/App.tsx", "backend/pom.xml");
+        assertThat(GitService.parseOverwrittenFiles("fatal: something else")).isEmpty();
+    }
+}

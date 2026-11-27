@@ -358,7 +358,7 @@ public class GitService {
      * between that header and git's trailer ("Please commit..." / "Aborting")
      * are the blocking files; everything else is ignored.
      */
-    private List<String> parseOverwrittenFiles(String output) {
+    static List<String> parseOverwrittenFiles(String output) {
         List<String> files = new ArrayList<>();
         boolean collecting = false;
         for (String raw : output.split("\\R")) {
@@ -478,7 +478,7 @@ public class GitService {
      * Parses {@code git diff --name-status} output into file-change entries.
      * Rename/copy lines carry the destination path in the third column.
      */
-    private List<GitFileChange> parseNameStatus(String out) {
+    static List<GitFileChange> parseNameStatus(String out) {
         List<GitFileChange> files = new ArrayList<>();
         for (String raw : out.split("\\R")) {
             String line = raw.strip();

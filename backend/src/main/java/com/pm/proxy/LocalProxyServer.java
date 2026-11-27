@@ -225,7 +225,7 @@ public class LocalProxyServer {
             byte[] head = readHead(in);
             if (head == null) { client.close(); return; }
 
-            String host = parseHost(head);
+            String host = HttpHead.parseHost(head);
 
             // Rung 3: public tunnel traffic arrives on the loopback listener carrying the
             // trycloudflare Host. Gate it by the share key before it can reach any launch.
@@ -234,7 +234,7 @@ public class LocalProxyServer {
             // A tunnel-style host that isn't registered (stale/expired) must never see the index.
             if (host != null && host.endsWith(".trycloudflare.com")) { serveOpaque(client); return; }
 
-            String alias = aliasFromHost(host);
+            String alias = HttpHead.aliasFromHost(host);
 
             if (alias == null) {
                 // Never expose the project index over the LAN — it would name everything.
@@ -272,11 +272,11 @@ public class LocalProxyServer {
      * a valid key the response is an opaque 404 that reveals nothing.
      */
     private void handleTunnel(Socket client, InputStream in, byte[] head, TunnelRegistry.Entry entry) {
-        String[] rl = parseRequestLine(head);
+        String[] rl = HttpHead.parseRequestLine(head);
         String method = rl[0];
         String target = rl[1];
-        String cookieKey = parseCookie(head, "pm_share");
-        String queryKey = queryParam(target, "key");
+        String cookieKey = HttpHead.parseCookie(head, "pm_share");
+        String queryKey = HttpHead.queryParam(target, "key");
         boolean cookieValid = entry.key().equals(cookieKey);
         boolean queryValid = entry.key().equals(queryKey);
 
@@ -287,71 +287,19 @@ public class LocalProxyServer {
 
         // Browser first hit with the key: set the cookie and redirect to the clean URL.
         if (queryValid && !cookieValid && "GET".equalsIgnoreCase(method)) {
-            redirectWithCookie(client, stripQueryParam(target, "key"), entry.key());
+            redirectWithCookie(client, HttpHead.stripQueryParam(target, "key"), entry.key());
             return;
         }
         proxyKeepAlive(client, in, head, requestHead -> {
             // Re-gate every request on this reused connection; the cookie rides along automatically.
-            String reqTarget = parseRequestLine(requestHead)[1];
-            String ck = parseCookie(requestHead, "pm_share");
-            String qk = queryParam(reqTarget, "key");
+            String reqTarget = HttpHead.parseRequestLine(requestHead)[1];
+            String ck = HttpHead.parseCookie(requestHead, "pm_share");
+            String qk = HttpHead.queryParam(reqTarget, "key");
             if (!entry.key().equals(ck) && !entry.key().equals(qk)) { serveOpaque(client); return -1; }
             Optional<Integer> p = routes.resolvePort(entry.alias());
             if (p.isEmpty()) { serveShareIdle(client); return -1; }
             return p.get();
         });
-    }
-
-    /** {@code [method, target]} from the request line, defaulting to {@code ["GET", "/"]}. */
-    private String[] parseRequestLine(byte[] head) {
-        String text = new String(head, StandardCharsets.ISO_8859_1);
-        int eol = text.indexOf("\r\n");
-        String line = eol >= 0 ? text.substring(0, eol) : text;
-        String[] parts = line.split(" ");
-        if (parts.length < 2) return new String[]{"GET", "/"};
-        return new String[]{parts[0], parts[1]};
-    }
-
-    private String queryParam(String target, String name) {
-        int q = target.indexOf('?');
-        if (q < 0) return null;
-        for (String pair : target.substring(q + 1).split("&")) {
-            int eq = pair.indexOf('=');
-            String k = eq >= 0 ? pair.substring(0, eq) : pair;
-            if (k.equals(name)) return eq >= 0 ? pair.substring(eq + 1) : "";
-        }
-        return null;
-    }
-
-    private String stripQueryParam(String target, String name) {
-        int q = target.indexOf('?');
-        if (q < 0) return target;
-        String path = target.substring(0, q);
-        StringBuilder kept = new StringBuilder();
-        for (String pair : target.substring(q + 1).split("&")) {
-            int eq = pair.indexOf('=');
-            String k = eq >= 0 ? pair.substring(0, eq) : pair;
-            if (k.equals(name)) continue;
-            if (kept.length() > 0) kept.append('&');
-            kept.append(pair);
-        }
-        return kept.length() > 0 ? path + "?" + kept : path;
-    }
-
-    private String parseCookie(byte[] head, String name) {
-        String text = new String(head, StandardCharsets.ISO_8859_1);
-        for (String line : text.split("\r\n")) {
-            int colon = line.indexOf(':');
-            if (colon > 0 && line.substring(0, colon).trim().equalsIgnoreCase("cookie")) {
-                for (String pair : line.substring(colon + 1).split(";")) {
-                    int eq = pair.indexOf('=');
-                    if (eq > 0 && pair.substring(0, eq).trim().equals(name)) {
-                        return pair.substring(eq + 1).trim();
-                    }
-                }
-            }
-        }
-        return null;
     }
 
     private void redirectWithCookie(Socket client, String location, String key) {
@@ -395,98 +343,6 @@ public class LocalProxyServer {
         return buf.size() > 0 ? buf.toByteArray() : null;
     }
 
-    private String parseHost(byte[] head) {
-        String text = new String(head, StandardCharsets.ISO_8859_1);
-        for (String line : text.split("\r\n")) {
-            int colon = line.indexOf(':');
-            if (colon > 0 && line.substring(0, colon).trim().equalsIgnoreCase("host")) {
-                String host = line.substring(colon + 1).trim();
-                int portSep = host.lastIndexOf(':');
-                if (portSep > 0 && host.indexOf(']') < 0) host = host.substring(0, portSep);
-                return host.toLowerCase();
-            }
-        }
-        return "";
-    }
-
-    /**
-     * Rewrites the request head's Host to the upstream's own origin and DROPS the {@code Origin}
-     * header on the loopback leg. Rewriting Host satisfies dev-server host checks (Vite
-     * {@code server.allowedHosts}, webpack, …). Dropping Origin makes the upstream treat the
-     * request as non-CORS (same-origin), so it never rejects requests that arrived via
-     * {@code <alias>.localhost}, {@code <alias>.local}, or a public tunnel — regardless of which
-     * exact origin its CORS allowlist trusts (many apps trust only one, e.g.
-     * {@code http://127.0.0.1:5173}, so rewriting Origin to a guessed {@code 127.0.0.1:<port>}
-     * still failed). The real browser request is same-origin through the proxy, so it needs no
-     * CORS response headers. WebSocket handshakes keep an Origin matching the rewritten Host so
-     * dev-server upgrade origin checks still pass.
-     *
-     * <p>Also forces {@code Connection: close} on the request sent to the <em>upstream</em> so each
-     * upstream exchange is self-contained (the upstream closes after its response, cleanly delimiting
-     * it). This is the loopback leg only and does not affect the client: {@link #proxyKeepAlive}
-     * keeps the client connection alive and re-parses/rewrites every request head, so the CORS and
-     * host-check fix holds without the client paying a reconnect per request. WebSocket upgrades are
-     * exempt so HMR/live-reload keep their long-lived connection.
-     */
-    private byte[] rewriteHeadForUpstream(byte[] head, int port) {
-        String origin = "http://127.0.0.1:" + port;
-        String text = new String(head, StandardCharsets.ISO_8859_1);
-        String[] lines = text.split("\r\n", -1);
-
-        boolean upgrade = false;
-        for (String line : lines) {
-            int c = line.indexOf(':');
-            if (c <= 0) continue;
-            String name = line.substring(0, c).trim();
-            String val = line.substring(c + 1).trim();
-            if (name.equalsIgnoreCase("upgrade") && !val.isEmpty()) upgrade = true;
-            if (name.equalsIgnoreCase("connection") && val.toLowerCase().contains("upgrade")) upgrade = true;
-        }
-
-        java.util.List<String> out = new java.util.ArrayList<>(lines.length + 1);
-        boolean inHeaders = true;
-        boolean injected = false;
-        for (String line : lines) {
-            if (inHeaders && line.isEmpty()) {
-                if (!upgrade && !injected) { out.add("Connection: close"); injected = true; }
-                inHeaders = false;
-                out.add(line);
-                continue;
-            }
-            if (inHeaders) {
-                int colon = line.indexOf(':');
-                if (colon > 0) {
-                    String name = line.substring(0, colon).trim();
-                    if (name.equalsIgnoreCase("host")) { out.add("Host: 127.0.0.1:" + port); continue; }
-                    // Drop Origin for normal requests (upstream sees non-CORS); keep it, matching
-                    // the rewritten Host, only for WebSocket upgrades so HMR origin checks pass.
-                    if (name.equalsIgnoreCase("origin")) { if (upgrade) out.add("Origin: " + origin); continue; }
-                    if (!upgrade && (name.equalsIgnoreCase("connection")
-                            || name.equalsIgnoreCase("keep-alive")
-                            || name.equalsIgnoreCase("proxy-connection"))) { continue; }
-                }
-            }
-            out.add(line);
-        }
-        return String.join("\r\n", out).getBytes(StandardCharsets.ISO_8859_1);
-    }
-
-    /** Returns the alias for an {@code <alias>.localhost} / {@code <alias>.local} host, or null. */
-    private String aliasFromHost(String host) {
-        if (host == null) return null;
-        if (host.endsWith(".")) host = host.substring(0, host.length() - 1);
-        if (host.isEmpty() || host.equals("localhost") || host.equals("127.0.0.1")) return null;
-        if (host.endsWith(".localhost")) {
-            String alias = host.substring(0, host.length() - ".localhost".length());
-            return alias.isBlank() ? null : alias;
-        }
-        if (host.endsWith(".local")) {
-            String alias = host.substring(0, host.length() - ".local".length());
-            return alias.isBlank() ? null : alias;
-        }
-        return null;
-    }
-
     /** Resolves the live upstream port for a request head, or writes a terminal response and returns -1. */
     @FunctionalInterface
     private interface UpstreamResolver {
@@ -526,7 +382,7 @@ public class LocalProxyServer {
     /** Performs one request/response against the upstream. Returns whether the client may be reused. */
     private Exchange proxyExchange(Socket client, InputStream clientIn, OutputStream clientOut, byte[] head, int port) {
         boolean webSocket = isWebSocketUpgrade(head);
-        boolean headMethod = "HEAD".equalsIgnoreCase(parseRequestLine(head)[0]);
+        boolean headMethod = "HEAD".equalsIgnoreCase(HttpHead.parseRequestLine(head)[0]);
         boolean clientWantsClose = headerHasToken(head, "connection", "close");
         Socket upstream = new Socket();
         try {
@@ -536,7 +392,7 @@ public class LocalProxyServer {
             InputStream upIn = upstream.getInputStream();
             // Rewrite Host to the upstream origin and drop Origin so dev-server host checks pass and
             // strict server-side CORS allowlists accept traffic via <alias>.localhost/.local/tunnel.
-            upOut.write(rewriteHeadForUpstream(head, port));
+            upOut.write(HttpHead.rewriteHeadForUpstream(head, port));
             forwardRequestBody(clientIn, upOut, head);
             upOut.flush();
 
