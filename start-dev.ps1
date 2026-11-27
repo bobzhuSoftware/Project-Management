@@ -186,6 +186,7 @@ try {
     param([string]$Dir, [int]$Port, [string]$JavaHome, [int]$UiPort)
     Set-Location $Dir
     $env:SERVER_PORT = "$Port"
+    $env:SPRING_PROFILES_ACTIVE = 'dev'
     $env:PM_CORS_ALLOWED_ORIGINS = "http://localhost:$UiPort,http://127.0.0.1:$UiPort"
     if ($JavaHome) {
       $env:JAVA_HOME = $JavaHome

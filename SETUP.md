@@ -125,7 +125,7 @@ Once the console shows the startup banner, open your browser:
 |----------------|-----|
 | Frontend UI / 前端界面 | <http://127.0.0.1:5180> |
 | Backend API / 后端接口 | <http://127.0.0.1:8090> |
-| H2 Console / 数据库控制台 | <http://127.0.0.1:8090/h2-console> |
+| H2 Console / 数据库控制台（仅 dev 模式） | <http://127.0.0.1:8090/h2-console> |
 
 > Ports may differ if 8090 or 5180 are already in use. Check the console output for the actual ports.  
 > 如果 8090 或 5180 端口已被占用，脚本会自动换用其他端口，请以控制台输出为准。

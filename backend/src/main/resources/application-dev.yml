@@ -1,0 +1,18 @@
+# Development profile, activated by start-dev.ps1 (SPRING_PROFILES_ACTIVE=dev).
+spring:
+  h2:
+    console:
+      enabled: true
+      path: /h2-console
+  devtools:
+    restart:
+      enabled: true
+      poll-interval: 1s
+      quiet-period: 400ms
+      additional-paths: src/main/java,src/main/resources
+    livereload:
+      enabled: true
+
+logging:
+  level:
+    com.pm: DEBUG
