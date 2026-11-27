@@ -101,6 +101,7 @@ public class ManagedProcess {
     public void note(String line) {
         logs.add(line);
         writeToFile(line);
+        flushFile();
         broadcast(line);
     }
 
@@ -110,13 +111,21 @@ public class ManagedProcess {
             synchronized (fileLock) { writerForToday(); }
 
             ByteArrayOutputStream lineBuf = new ByteArrayOutputStream(512);
-            int b;
-            while (!closed && (b = in.read()) != -1) {
-                if (b == '\n') {
-                    emitLine(lineBuf);
-                } else {
-                    lineBuf.write(b);
+            byte[] chunk = new byte[8192];
+            int n;
+            while (!closed && (n = in.read(chunk)) != -1) {
+                int start = 0;
+                for (int i = 0; i < n; i++) {
+                    if (chunk[i] == '\n') {
+                        lineBuf.write(chunk, start, i - start);
+                        emitLine(lineBuf);
+                        start = i + 1;
+                    }
                 }
+                lineBuf.write(chunk, start, n - start);
+                // Flush once per burst rather than per line: only when no more output is waiting, so
+                // the archived file is current whenever the process goes quiet.
+                if (in.available() == 0) flushFile();
             }
             if (lineBuf.size() > 0) emitLine(lineBuf);
         } catch (IOException e) {
@@ -209,7 +218,15 @@ public class ManagedProcess {
                 w.write(" ");
                 w.write(line);
                 w.newLine();
-                w.flush();
+            } catch (IOException ignored) {}
+        }
+    }
+
+    private void flushFile() {
+        synchronized (fileLock) {
+            if (fileWriter == null) return;
+            try {
+                fileWriter.flush();
             } catch (IOException ignored) {}
         }
     }

@@ -17,7 +17,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
-import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.List;
@@ -28,6 +28,7 @@ import java.util.List;
 @RequiredArgsConstructor
 public class LogsController {
 
+    private static final MediaType UTF8_TEXT = new MediaType("text", "plain", StandardCharsets.UTF_8);
     private static final String NO_LOGS = "[pm] no live process and no archived logs for ";
     private static final String SHOWING_TAIL_OF = "[pm] no live process — showing tail of ";
     private static final String END_OF_TAIL = "[pm] (end of archived log — start the launch to resume live streaming)";
@@ -63,7 +64,7 @@ public class LogsController {
         Path latest = logFiles.latest(id).orElse(null);
         if (latest == null) return ResponseEntity.notFound().build();
         HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.TEXT_PLAIN);
+        headers.setContentType(UTF8_TEXT);
         headers.setContentDispositionFormData("attachment", latest.getFileName().toString());
         return new ResponseEntity<>(new FileSystemResource(latest), headers, 200);
     }
@@ -74,18 +75,19 @@ public class LogsController {
         return logFiles.history(id);
     }
 
+    /** One archived file, streamed from disk (inline, or as an attachment with {@code download=true}). */
     @GetMapping("/history/{filename}")
-    public ResponseEntity<String> historyFile(@PathVariable String id,
-                                              @PathVariable String filename,
-                                              @RequestParam(defaultValue = "false") boolean download) throws IOException {
+    public ResponseEntity<Resource> historyFile(@PathVariable String id,
+                                                @PathVariable String filename,
+                                                @RequestParam(defaultValue = "false") boolean download) {
         requireName(id);
-        String body = logFiles.read(id, filename);
+        Path file = logFiles.resolve(id, filename);
         HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.TEXT_PLAIN);
+        headers.setContentType(UTF8_TEXT);
         if (download) {
             headers.setContentDispositionFormData("attachment", filename);
         }
-        return new ResponseEntity<>(body, headers, 200);
+        return new ResponseEntity<>(new FileSystemResource(file), headers, 200);
     }
 
     private String requireName(String id) {

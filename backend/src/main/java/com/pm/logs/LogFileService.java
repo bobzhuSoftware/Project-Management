@@ -6,6 +6,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -52,10 +53,10 @@ public class LogFileService {
     }
 
     /**
-     * Contents of one archived file. The name must belong to the owner and may not leave the
-     * logs directory.
+     * One archived file of the owner, for streaming to the client. The name must belong to the
+     * owner and may not leave the logs directory.
      */
-    public String read(String ownerId, String filename) throws IOException {
+    public Path resolve(String ownerId, String filename) {
         if (filename.contains("/") || filename.contains("\\") || filename.contains("..")) {
             throw new IllegalArgumentException("Invalid filename");
         }
@@ -69,7 +70,7 @@ public class LogFileService {
         if (!Files.isRegularFile(file)) {
             throw new ProjectService.NotFoundException("Log file not found: " + filename);
         }
-        return Files.readString(file);
+        return file;
     }
 
     /**
@@ -84,9 +85,8 @@ public class LogFileService {
                     send(emitter, msg.noLogs());
                 } else {
                     send(emitter, msg.showingTailOf() + latest.getFileName());
-                    List<String> all = Files.readAllLines(latest, StandardCharsets.UTF_8);
-                    for (int i = Math.max(0, all.size() - TAIL_LINES); i < all.size(); i++) {
-                        send(emitter, all.get(i));
+                    for (String line : tailLines(latest, TAIL_LINES)) {
+                        send(emitter, line);
                     }
                     send(emitter, msg.end());
                 }
@@ -97,6 +97,47 @@ public class LogFileService {
         }, "pm-log-tail-" + ownerId);
         t.setDaemon(true);
         t.start();
+    }
+
+    /**
+     * The last {@code n} lines of a UTF-8 file, read backwards from the end so a large log is
+     * never loaded whole. A trailing newline does not count as an empty last line.
+     */
+    static List<String> tailLines(Path file, int n) throws IOException {
+        try (RandomAccessFile raf = new RandomAccessFile(file.toFile(), "r")) {
+            long end = raf.length();
+            if (end > 0) {
+                raf.seek(end - 1);
+                if (raf.read() == '\n') {
+                    end--;
+                    if (end > 0) {
+                        raf.seek(end - 1);
+                        if (raf.read() == '\r') end--;
+                    }
+                }
+            }
+            long start = end;
+            int newlines = 0;
+            byte[] block = new byte[8192];
+            scan:
+            while (start > 0) {
+                int len = (int) Math.min(block.length, start);
+                raf.seek(start - len);
+                raf.readFully(block, 0, len);
+                for (int i = len - 1; i >= 0; i--) {
+                    if (block[i] == '\n' && ++newlines == n) {
+                        start = start - len + i + 1;
+                        break scan;
+                    }
+                }
+                start -= len;
+            }
+            byte[] bytes = new byte[(int) (end - start)];
+            raf.seek(start);
+            raf.readFully(bytes);
+            if (bytes.length == 0) return List.of();
+            return List.of(new String(bytes, StandardCharsets.UTF_8).split("\r?\n", -1));
+        }
     }
 
     private static void send(SseEmitter emitter, String line) throws IOException {
