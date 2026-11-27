@@ -12,6 +12,7 @@ import org.springframework.stereotype.Service;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
@@ -54,31 +55,46 @@ public class ProcessSupervisor {
         }
     }
 
-    /** Runs on JVM shutdown only. Safe to assume Spring beans may already be closed. */
+    /**
+     * Kills every child PM manages (launches, script and synchronous commands, re-attached launches)
+     * when {@code pm.shutdown.kill-children} is on. Call it before {@code SpringApplication.exit}:
+     * closing the context closes the database, and the JVM hook alone would then miss launches
+     * that were re-attached after a PM restart. Idempotent.
+     */
+    public void shutdownChildren() {
+        if (!killChildrenOnShutdown) return;
+        killAllChildren("PM exit");
+    }
+
+    /** Runs on JVM shutdown only (Ctrl+C, kill &lt;pid&gt;). Safe to assume Spring beans may already be closed. */
     private void cascadeKillOnJvmExit() {
+        killAllChildren("JVM shutdown");
+    }
+
+    private void killAllChildren(String reason) {
+        // Exits caused from here on are not results: don't record them as failed builds or crashes.
         registry.markJvmShuttingDown();
         try {
-            java.util.Set<Long> pidsToKill = new java.util.HashSet<>();
-            for (ManagedProcess mp : registry.all()) {
-                pidsToKill.add(mp.getPid());
-            }
-            // runtimeRepo may still be usable; if it fails just stick with the in-memory set.
+            // Live processes are killed through their own handle, which can't hit a reused PID.
+            List<ProcessHandle> roots = new ArrayList<>(registry.allProcessHandles());
+            // Launches re-attached after a PM restart are only known from their runtime records.
+            // The database may already be closed during a JVM-only shutdown; then the live set is all we have.
             try {
                 for (RuntimeStateEntity st : runtimeRepo.findAll()) {
-                    pidsToKill.add(st.getPid());
+                    if (registry.get(st.getLaunchId()) == null) ProcessHandle.of(st.getPid()).ifPresent(roots::add);
                 }
             } catch (Exception ignored) {}
 
-            log.info("JVM shutdown: cascade-killing {} child process tree(s)", pidsToKill.size());
-            for (Long pid : pidsToKill) {
-                ProcessHandle.of(pid).ifPresent(h -> {
-                    h.descendants().forEach(ProcessHandle::destroyForcibly);
-                    h.destroyForcibly();
-                });
+            List<ProcessHandle> alive = roots.stream().filter(ProcessHandle::isAlive).toList();
+            if (alive.isEmpty()) return;
+            log.info("{}: killing {} child process tree(s)", reason, alive.size());
+            for (ProcessHandle h : alive) {
+                h.descendants().forEach(ProcessHandle::destroyForcibly);
+                h.destroyForcibly();
             }
         } catch (Throwable t) {
-            // Shutdown hooks must never throw.
-            log.warn("cascadeKillOnJvmExit error: {}", t.getMessage());
+            // Also runs inside a shutdown hook, which must never throw.
+            log.warn("{}: killing children failed: {}", reason, t.getMessage());
         }
     }
 

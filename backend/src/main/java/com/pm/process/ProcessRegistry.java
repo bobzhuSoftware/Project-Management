@@ -4,9 +4,10 @@ import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
-import java.util.Collection;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -19,6 +20,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public class ProcessRegistry {
 
     private final ConcurrentHashMap<String, ManagedProcess> live = new ConcurrentHashMap<>();
+    private final Set<Process> transientProcesses = ConcurrentHashMap.newKeySet();
     /**
      * One lock per launch / command id, so a slow stop (stop command + port kill can take tens of
      * seconds) only serialises operations on that same launch instead of blocking every other one.
@@ -57,8 +59,21 @@ public class ProcessRegistry {
         });
     }
 
-    Collection<ManagedProcess> all() {
-        return List.copyOf(live.values());
+    /** Tracks a process outside the live map (a synchronous command) so PM exit still kills it. */
+    void track(Process p) {
+        transientProcesses.add(p);
+    }
+
+    void untrack(Process p) {
+        transientProcesses.remove(p);
+    }
+
+    /** Handles of every process PM started and still knows about, for the kill-on-exit cascade. */
+    List<ProcessHandle> allProcessHandles() {
+        List<ProcessHandle> handles = new ArrayList<>();
+        live.values().forEach(mp -> handles.add(mp.getProcess().toHandle()));
+        transientProcesses.forEach(p -> handles.add(p.toHandle()));
+        return handles;
     }
 
     boolean isJvmShuttingDown() {
@@ -77,10 +92,10 @@ public class ProcessRegistry {
     @PreDestroy
     void onContextClose() {
         // Always runs on context close (including DevTools restart). Only release our own resources;
-        // do NOT kill child processes here.
+        // do NOT kill child processes here. The map is kept so the JVM exit hook (Ctrl+C), which can
+        // run after this, still knows which processes to kill.
         log.info("Context close: detaching {} live process(es) — children keep running", live.size());
         contextClosed = true;
         live.values().forEach(ManagedProcess::close);
-        live.clear();
     }
 }

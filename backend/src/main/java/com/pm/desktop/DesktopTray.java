@@ -22,6 +22,7 @@ import javax.swing.event.PopupMenuListener;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import com.pm.process.ProcessSupervisor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -42,6 +43,7 @@ public class DesktopTray {
     private static final Logger log = LoggerFactory.getLogger(DesktopTray.class);
 
     private final ConfigurableApplicationContext context;
+    private final ProcessSupervisor supervisor;
 
     @Value("${server.port:8090}")
     private int port;
@@ -51,8 +53,9 @@ public class DesktopTray {
 
     private TrayIcon trayIcon;
 
-    public DesktopTray(ConfigurableApplicationContext context) {
+    public DesktopTray(ConfigurableApplicationContext context, ProcessSupervisor supervisor) {
         this.context = context;
+        this.supervisor = supervisor;
     }
 
     @EventListener(ApplicationReadyEvent.class)
@@ -155,6 +158,7 @@ public class DesktopTray {
         if (trayIcon != null) {
             SystemTray.getSystemTray().remove(trayIcon);
         }
+        supervisor.shutdownChildren();
         int code = SpringApplication.exit(context, () -> 0);
         System.exit(code);
     }

@@ -72,6 +72,7 @@ public class CommandRunner {
         try {
             Process p = pb.start();
             run = new SyncRun(p);
+            registry.track(p);
             if (syncRuns.putIfAbsent(command.getId(), run) != null) {
                 ProcessTrees.killTree(p.pid());
                 throw new IllegalStateException("Command '" + command.getName() + "' is already running.");
@@ -105,7 +106,10 @@ public class CommandRunner {
             throw new RuntimeException(
                     "Command '" + command.getName() + "' failed for " + project.getName() + ": " + e.getMessage(), e);
         } finally {
-            if (run != null) syncRuns.remove(command.getId(), run);
+            if (run != null) {
+                syncRuns.remove(command.getId(), run);
+                registry.untrack(run.process);
+            }
         }
     }
 
