@@ -13,13 +13,14 @@ spring:
       minimum-idle: 2
       connection-timeout: 10000
       validation-timeout: 3000
-  sql:
-    init:
-      mode: always
+  # Schema is owned by Flyway (src/main/resources/db/migration + Java migrations in package
+  # db.migration). baseline-version 0 lets V1 (idempotent) run on databases created before Flyway.
+  flyway:
+    baseline-on-migrate: true
+    baseline-version: 0
   jpa:
-    defer-datasource-initialization: true
     hibernate:
-      ddl-auto: update
+      ddl-auto: none
     open-in-view: false
     properties:
       hibernate.format_sql: false

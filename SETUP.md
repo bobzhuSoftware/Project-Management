@@ -109,8 +109,7 @@ That's it. No manual database setup is required.
 
 | Step / 步骤 | Details / 说明 |
 |-------------|---------------|
-| Hibernate creates all tables | 根据 JPA Entity 自动建表（`projects`、`runtime_state` 等） |
-| `schema.sql` runs | 执行增量 ALTER 语句（IF NOT EXISTS 保证安全） |
+| Flyway creates all tables | 执行 `backend/src/main/resources/db/migration` 下的迁移脚本自动建表（`projects`、`runtime_state` 等）；已有的旧库会被自动升级 |
 | Maven downloads dependencies | Maven 自动下载所有 Java 依赖，**首次耗时较长，请耐心等待** |
 | `npm install` runs automatically | 检测到无 `node_modules` 时自动安装前端依赖 |
 | H2 database file is created | 在 `backend/data/pm.mv.db` 自动创建数据库文件 |

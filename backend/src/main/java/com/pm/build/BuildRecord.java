@@ -52,7 +52,7 @@ public class BuildRecord {
     private String branch;
 
     // Explicit column type so Hibernate doesn't generate a CHECK constraint listing the enum values:
-    // such a constraint rejects any status added later (see BuildStatusConstraintMigration).
+    // such a constraint rejects any status added later (see db.migration.V2__DropEnumCheckConstraints).
     @Enumerated(EnumType.STRING)
     @Column(length = 16, nullable = false, columnDefinition = "VARCHAR(16)")
     private BuildStatus status;
