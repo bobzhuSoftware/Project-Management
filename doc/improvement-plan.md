@@ -12,12 +12,13 @@
 | P0-1 | 🔴 | 前端 30s 超时与后端长操作不匹配 | 1 | ✅ |
 | P0-2 | 🔴 | `ProcessSupervisor` 全局锁导致相互阻塞 | 1 | ✅ |
 | P0-3 | 🔴 | 托管项目日志无清理、跨天归档错位 | 1 | ✅ |
-| P0-4 | 🔴 | 3 秒全量轮询过重 | 3 | ⬜ |
+| P0-4 | 🔴 | 3 秒全量轮询过重 | 3 | ✅ |
 | P0-5 | 🔴 | `statusOf` 读操作带副作用 | 1 | ✅ |
+| P0-6 | 🔴 | 退出 PM 时不会结束子进程（预先存在，批次 3 验证时发现） | 4 | ⬜ |
 | P1-1 | 🟠 | Schema 管理统一到 Flyway | 2 | ✅ |
 | P1-2 | 🟠 | 消除重复代码（进程构建 / 日志控制器 / PowerShell 调用） | 2 | ✅ |
-| P1-3 | 🟠 | 拆分超大类 | 3 | 🚧 |
-| P1-4 | 🟠 | 前端状态管理整理 | 3 | ⬜ |
+| P1-3 | 🟠 | 拆分超大类 | 3 | ✅ |
+| P1-4 | 🟠 | 前端状态管理整理 | 3 | ✅ |
 | P1-5 | 🟠 | 统一错误模型（错误码） | 2 | ✅ |
 | P2-1 | 🟡 | 补关键单元测试 | 2 | ✅ |
 | P2-2 | 🟡 | 修复 `npm run lint` | 1 | ✅ |
@@ -26,7 +27,8 @@
 | P2-5 | 🟡 | 提交信息规范 | 1 | ✅ |
 | P2-6 | 🟡 | 数据目录与备份 | 4 | ⬜ |
 | P2-7 | 🟡 | 配置拆分 dev / tray profile | 2 | ✅ |
-| P2-8 | 🟡 | 日志 I/O 小优化 | 3 | ⬜ |
+| P2-8 | 🟡 | 日志 I/O 小优化 | 3 | ✅ |
+| P2-9 | 🟡 | 强制拉取无法处理未跟踪的冲突文件（预先存在，批次 3 验证时发现） | 4 | ⬜ |
 | P3-1 | 🟢 | 统一确认弹窗 | 4 | ⬜ |
 | P3-2 | 🟢 | 日志面板增强 | 4 | ⬜ |
 | P3-3 | 🟢 | 界面语言统一 | 4 | ⬜ |
@@ -37,7 +39,7 @@
 1. **批次 1（快速见效）**：P0-1、P0-2、P0-3、P0-5、P2-2、P2-3、P2-5
 2. **批次 2（打地基）**：P1-1、P1-2、P1-5、P2-1、P2-7
 3. **批次 3（性能与结构）**：P0-4、P1-3、P1-4、P2-8
-4. **批次 4（升级与体验）**：P2-4、P2-6、P3-*
+4. **批次 4（升级与体验）**：P0-6、P2-9、P2-4、P2-6、P3-*
 
 > 开始前：先把当前工作区未提交的改动（`scaffold` 模块、`ProjectScannerTest` 等）提交，保证每一步都能独立回退。
 
@@ -75,6 +77,42 @@
 - 重构：端口识别、带 `pause` 的停止脚本（1.7s 完成）、按端口兜底结束进程、退出码传递（`exit 3` → `COMMAND_FAILED`）、日志历史 / 读取 / 下载 / 归档流、非法文件名都已验证；代理实际转发一次请求，验证 Host 改写、Origin 删除、`Connection: close`。
 
 **注意**：正在运行的 dev 实例要重启后才会用上这批改动；重启时 Flyway 会在真实数据库上执行 V1–V5（已在副本上预演过）。
+
+### 批次 3（2026-11-27）
+
+| ID | 实际改动 |
+|----|----------|
+| P2-8 | `ManagedProcess` 改为按 8 KB 块读取 stdout，并改为每段连续输出写完后（没有更多待读输出时）才 flush 一次，不再每行 flush。没有运行中进程时显示的日志末尾，改为从文件末尾倒着读最后 500 行（`LogFileService.tailLines`），不再整个文件读入内存。历史日志文件以 `text/plain;charset=UTF-8` 从磁盘流式返回，不再先读成 String。 |
+| P0-4 | 实测 20 个项目（均为 git 仓库并带构建命令，其中 2 个在运行）下 `GET /api/projects` 的服务端耗时：中位数 197ms → **44ms**，p90 1336ms → **63ms**。改动：①`readHead` 按 git 目录缓存，用 HEAD 指纹（HEAD 内容 + 对应 ref 的 sha，refs 打包后改用 packed-refs 的修改时间）判断是否变化，仓库没变时只需读两个小文件；②端口快照改为先返回旧值、后台异步刷新，轮询不再等待约 1s 的 PowerShell（这正是 p90 尖峰的来源）；③`list()` 放在一个只读事务里，并一次性加载所有 launch / command；端口集合改为批量加载；④浏览器标签页隐藏时暂停轮询，切回时立即刷新。 |
+| P1-3 | 拆完后每个类都在 350 行以内。git：`GitService`（只负责 sync / pull），另拆出 `GitStatusService`、`GitDiffService`、`GitHeadReader`、`GitPushHook`、`GitCli`。proxy：`LocalProxyServer`（监听与路由），另拆出 `ProxyForwarder`、`HttpStreams`、`ProxyPages`，`HttpHead` 扩充了响应头相关的处理。process：`ProcessSupervisor`（launch），另拆出 `CommandRunner`、`ProcessRegistry`、`ProcessTrees`。方法体原样搬移，行为不变。 |
+| P1-4 | 新增 `useProjects`（轮询 + `refresh()`）、`useGitStatus`、`useBusy`（用一组 id 记录忙碌状态，取代原来单个的 `busyId`）。8 个弹窗状态合并为一个 `Modal` 联合类型；日志抽屉和消息对话框仍独立管理，因为它们会叠在弹窗之上。顺带修复：后台轮询请求未返回时，`refresh()` 以前直接返回 undefined，导致分享弹窗拿不到新生成的链接；现在 `refresh()` 总会重新请求。`App.tsx` 从 374 行降到 288 行。 |
+
+验证：
+- 后端新增测试：`LogFileTailTest`、`ManagedProcessTest`（单行长度超过读取块大小的真实进程输出）、`ReadHeadCacheTest`（新提交、切换分支、detached、gc 打包 refs 后，缓存都能正确更新）。后端测试共 40 个，全部通过；前端 lint 0 error。
+- 隔离实例端到端验证（git / 进程 / 代理）：status、diff、sync（推送到 bare 远程）、incoming / incoming-diff、pull（`OVERWRITE_BLOCKED`）、push hook 开关；launch 启停、命令成功 / 失败 / 超时 / 取消、脚本构建记录；代理实际转发一次请求；仓库外部提交后，构建状态在下一次轮询即变为 STALE；中文日志的读取与末尾显示。
+- 浏览器（隔离后端 + 端口 5190 上的另一个 Vite）：一个停止中、另一个同时停止，两个按钮的忙碌状态互不影响；各弹窗单独打开和关闭均正常；在构建历史中运行构建，日志抽屉叠在弹窗之上打开。
+
+验证中发现的两个**预先存在**的问题（拆分前的版本表现相同，已新增为 P0-6、P2-9）：
+- 通过托盘“退出”或 `stop-dev.ps1` 退出 PM 时，子进程不会被结束。
+- 强制拉取时，如果挡住合并的是未跟踪文件，会失败。
+
+## 批次 3 中新发现的问题
+
+### P0-6 退出 PM 时不会结束子进程
+
+**现状**：`kill-children: true` 的级联结束逻辑注册在 JVM shutdown hook 中。但托盘“退出”（`DesktopTray`）和 `/api/_internal/shutdown`（`stop-dev.ps1` 使用）都是先调用 `SpringApplication.exit`，这会先关闭 Spring 上下文：`@PreDestroy` 清空 live 表，数据源也被关闭；之后才 `System.exit` 触发 hook，此时 hook 已拿不到任何 PID。实测拆分前后的版本都是：launch 和脚本命令都会存活下来。
+
+**方案**：在上下文关闭前判断是“真正退出”还是 DevTools 重启（例如由 `ShutdownController` / `DesktopTray` 先显式调用级联结束，再执行 `SpringApplication.exit`），或者让 hook 持有一份在上下文关闭时不会被清空的 PID 快照。注意不能影响 DevTools 重启时子进程保持运行的行为。
+
+**验收**：分别通过托盘退出和 `stop-dev.ps1` 退出后，运行中的 launch 和脚本命令都被结束；DevTools 重启后子进程仍在运行。
+
+### P2-9 强制拉取无法处理未跟踪的冲突文件
+
+**现状**：本地有未跟踪文件、而远程新增了同名文件时，git 报 “untracked working tree files would be overwritten”。强制拉取会执行 `git checkout HEAD -- <file>`，但该文件不在 HEAD 中，所以失败。
+
+**方案**：区分已跟踪与未跟踪的冲突文件，未跟踪的直接删除（或移动到备份目录）后再重试 fast-forward。
+
+**验收**：上述场景下强制拉取成功，远程版本覆盖本地文件。
 
 ---
 
