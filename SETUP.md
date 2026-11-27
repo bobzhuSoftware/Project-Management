@@ -139,8 +139,22 @@ Once the console shows the startup banner, open your browser:
 powershell -ExecutionPolicy Bypass -File stop-dev.ps1
 ```
 
-Or press `Ctrl+C` in the terminal to stop log streaming (background jobs keep running until `stop-dev.ps1` is called).  
-也可以在终端中按 `Ctrl+C` 停止日志输出流（后台进程仍在运行，需运行 `stop-dev.ps1` 才能彻底停止）。
+Or press `Ctrl+C` in the `start-dev` terminal — it runs `stop-dev.ps1` automatically to stop the backend and frontend.  
+也可以在 `start-dev` 终端中按 `Ctrl+C`，脚本会自动调用 `stop-dev.ps1` 停止后端和前端。
+
+### Startup logs / 启动日志
+
+Each `start-dev` run writes logs to `logs\dev\` (kept 14 days):  
+每次运行 `start-dev` 都会把日志写到 `logs\dev\`（保留 14 天）：
+
+| File / 文件 | Content / 内容 |
+|-------------|---------------|
+| `start-dev-<时间>.log` | Full console transcript / 脚本完整控制台输出 |
+| `backend-<时间>.log` | `mvn spring-boot:run` output (incl. compile errors) / Maven 与后端输出（含编译错误） |
+| `frontend-<时间>.log` | `npm install` / `vite` output / 前端输出 |
+
+If the backend or frontend exits, the script prints the last lines of its log, stops the other service, and waits for Enter before closing the window.  
+后端或前端任一进程退出时，脚本会打印其日志末尾、停止另一个服务，并等待按回车后才关闭窗口。
 
 ---
 

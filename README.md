@@ -20,6 +20,11 @@ start-dev.cmd
 
 Then open <http://127.0.0.1:5180>.
 
+Each run writes `logs\dev\start-dev-<ts>.log` (console transcript), `backend-<ts>.log`
+(Maven/Spring output, incl. compile errors) and `frontend-<ts>.log` (npm/vite output).
+If either service exits, the script prints the tail of its log, stops everything, and keeps
+the window open until you press Enter. `Ctrl+C` also stops both services.
+
 To stop everything (backend, frontend, and anything still bound on 8090/5180):
 
 ```cmd
