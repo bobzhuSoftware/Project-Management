@@ -1,5 +1,6 @@
 package com.pm.project;
 
+import com.pm.alerts.AlertService;
 import com.pm.build.BuildFreshnessDto;
 import com.pm.build.BuildRecordService;
 import com.pm.build.BuildStatus;
@@ -49,6 +50,7 @@ public class ProjectService {
     private final LocalProxyServer proxy;
     private final TunnelManager tunnels;
     private final BuildRecordService builds;
+    private final AlertService alerts;
 
     /**
      * One read-only transaction with launches and commands bulk-loaded, instead of ~10 short
@@ -158,8 +160,12 @@ public class ProjectService {
         if (cmd.isScript()) {
             String recordId = builds.begin(p, cmd);
             try {
-                commandRunner.runCommandAsync(p, cmd, exit -> builds.finish(
-                        recordId, statusOf(exit), exit.exitCode()));
+                // Script builds run in the background, so a failure is also raised as an alert.
+                commandRunner.runCommandAsync(p, cmd, exit -> {
+                    BuildStatus status = statusOf(exit);
+                    builds.finish(recordId, status, exit.exitCode());
+                    alerts.buildFinished(p, cmd, status, exit.exitCode());
+                });
             } catch (RuntimeException e) {
                 builds.finish(recordId, BuildStatus.FAILED, null);
                 throw e;

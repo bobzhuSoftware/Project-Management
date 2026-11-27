@@ -1,5 +1,6 @@
 package com.pm.process;
 
+import com.pm.alerts.AlertService;
 import com.pm.project.Launch;
 import com.pm.project.Project;
 import com.pm.project.ProjectStatus;
@@ -15,6 +16,8 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 /** Launch lifecycle: start / stop, runtime records for re-attach after a PM restart, status and port detection. */
@@ -25,6 +28,11 @@ public class ProcessSupervisor {
     private final RuntimeStateRepository runtimeRepo;
     private final ShellCommandFactory shell;
     private final ProcessRegistry registry;
+    private final AlertService alerts;
+    /** Launches with a stop in progress; their exit is expected. */
+    private final Set<String> stopping = ConcurrentHashMap.newKeySet();
+    /** Re-attached launches seen alive by this PM, so their later death can be reported. */
+    private final Set<String> attachedSeenAlive = ConcurrentHashMap.newKeySet();
 
     @Value("${pm.logs.dir}")
     private String logsDir;
@@ -35,10 +43,12 @@ public class ProcessSupervisor {
     @Value("${pm.shutdown.kill-children:true}")
     private boolean killChildrenOnShutdown;
 
-    public ProcessSupervisor(RuntimeStateRepository runtimeRepo, ShellCommandFactory shell, ProcessRegistry registry) {
+    public ProcessSupervisor(RuntimeStateRepository runtimeRepo, ShellCommandFactory shell, ProcessRegistry registry,
+                             AlertService alerts) {
         this.runtimeRepo = runtimeRepo;
         this.shell = shell;
         this.registry = registry;
+        this.alerts = alerts;
     }
 
     @PostConstruct
@@ -152,6 +162,9 @@ public class ProcessSupervisor {
         if (registry.isShuttingDown()) return;
         registry.remove(launchId, mp);
         deleteRuntimeRecordIfPid(launchId, mp.getPid());
+        if (!mp.isCancelRequested()) {
+            alerts.launchExited(launchId, mp.getProcess().exitValue());
+        }
     }
 
     private void deleteRuntimeRecordIfPid(String launchId, long pid) {
@@ -174,11 +187,17 @@ public class ProcessSupervisor {
         registry.removeDead();
         try {
             for (RuntimeStateEntity st : runtimeRepo.findAll()) {
-                if (registry.get(st.getLaunchId()) != null) continue;
+                String id = st.getLaunchId();
+                if (registry.get(id) != null || stopping.contains(id)) continue;
                 boolean alive = ProcessHandle.of(st.getPid()).map(ProcessHandle::isAlive).orElse(false);
-                if (!alive) {
-                    deleteRuntimeRecordIfPid(st.getLaunchId(), st.getPid());
-                    log.debug("Purged stale runtime record of {} (pid={})", st.getLaunchId(), st.getPid());
+                if (alive) {
+                    attachedSeenAlive.add(id);
+                } else {
+                    deleteRuntimeRecordIfPid(id, st.getPid());
+                    log.debug("Purged stale runtime record of {} (pid={})", id, st.getPid());
+                    // Records of processes already gone when this PM started (e.g. killed on the last
+                    // exit) are just cleaned up; only a re-attached launch dying now is news.
+                    if (attachedSeenAlive.remove(id)) alerts.launchExited(id, null);
                 }
             }
         } catch (RuntimeException e) {
@@ -189,7 +208,16 @@ public class ProcessSupervisor {
     /** Stop a launch: optional stop command -> kill process tree -> kill by ports. */
     public void stop(Launch launch, Project project) {
         synchronized (registry.lockFor(launch.getId())) {
-            doStop(launch, project);
+            // Marks the exit as requested, so neither the exit callback nor the sweep raises an alert.
+            stopping.add(launch.getId());
+            attachedSeenAlive.remove(launch.getId());
+            ManagedProcess mp = registry.get(launch.getId());
+            if (mp != null) mp.markCancelRequested();
+            try {
+                doStop(launch, project);
+            } finally {
+                stopping.remove(launch.getId());
+            }
         }
     }
 

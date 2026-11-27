@@ -22,6 +22,7 @@ import javax.swing.event.PopupMenuListener;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import com.pm.alerts.ProcessAlert;
 import com.pm.process.ProcessSupervisor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.SpringApplication;
@@ -139,6 +140,14 @@ public class DesktopTray {
 
     private String url() {
         return "http://" + host + ":" + port;
+    }
+
+    /** Shows PM alerts (a launch stopped on its own, a background build failed) as Windows notifications. */
+    @EventListener
+    public void onAlert(ProcessAlert alert) {
+        if (trayIcon == null) return;
+        trayIcon.displayMessage(alert.title(), alert.message(),
+                alert.error() ? TrayIcon.MessageType.ERROR : TrayIcon.MessageType.INFO);
     }
 
     private void openUi() {
