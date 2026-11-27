@@ -1,6 +1,6 @@
 package com.pm.build;
 
-import com.pm.git.GitService;
+import com.pm.git.GitHeadReader;
 import com.pm.git.HeadInfo;
 import com.pm.project.Launch;
 import com.pm.project.Project;
@@ -27,7 +27,7 @@ class BuildFreshnessTest {
     private static final String OLD = "b".repeat(40);
 
     private final BuildRecordRepository repo = mock(BuildRecordRepository.class);
-    private final GitService git = mock(GitService.class);
+    private final GitHeadReader git = mock(GitHeadReader.class);
     private final BuildRecordService service = new BuildRecordService(repo, git, mock(PlatformTransactionManager.class));
 
     private final Project project = Project.newId();

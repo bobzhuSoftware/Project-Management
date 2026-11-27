@@ -16,29 +16,31 @@ import org.springframework.web.bind.annotation.RestController;
 public class GitController {
 
     private final GitService gitService;
+    private final GitStatusService statuses;
+    private final GitDiffService diffs;
 
     @GetMapping("/status")
     public GitStatusDto status(@PathVariable String id,
                                @RequestParam(name = "refresh", defaultValue = "false") boolean refresh,
                                @RequestParam(name = "checkRemote", defaultValue = "false") boolean checkRemote) {
-        return gitService.status(id, refresh, checkRemote);
+        return statuses.status(id, refresh, checkRemote);
     }
 
     @GetMapping("/diff")
     public GitDiffDto diff(@PathVariable String id,
                            @RequestParam String path,
                            @RequestParam(name = "staged", defaultValue = "false") boolean staged) {
-        return gitService.diff(id, path, staged);
+        return diffs.diff(id, path, staged);
     }
 
     @GetMapping("/incoming")
     public java.util.List<GitFileChange> incoming(@PathVariable String id) {
-        return gitService.incoming(id);
+        return diffs.incoming(id);
     }
 
     @GetMapping("/incoming-diff")
     public GitDiffDto incomingDiff(@PathVariable String id, @RequestParam String path) {
-        return gitService.incomingDiff(id, path);
+        return diffs.incomingDiff(id, path);
     }
 
     @PostMapping("/sync")

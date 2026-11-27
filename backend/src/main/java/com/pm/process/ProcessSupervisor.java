@@ -2,11 +2,8 @@ package com.pm.process;
 
 import com.pm.project.Launch;
 import com.pm.project.Project;
-import com.pm.project.ProjectCommand;
-import com.pm.project.ProjectRepository;
 import com.pm.project.ProjectStatus;
 import jakarta.annotation.PostConstruct;
-import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -15,57 +12,18 @@ import org.springframework.stereotype.Service;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Paths;
-import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Consumer;
 
-/** Central registry of live managed processes; handles start/stop and cross-restart re-attach. */
+/** Launch lifecycle: start / stop, runtime records for re-attach after a PM restart, status and port detection. */
 @Slf4j
 @Service
 public class ProcessSupervisor {
 
-    /** How a script command ended; lets callers tell a failed build from a stopped or timed-out one. */
-    public record CommandExit(int exitCode, boolean cancelled, boolean timedOut) {}
-
-    /** Snapshot of a running command. {@code lastOutputAt} is null for synchronous commands (no live output). */
-    public record CommandRunState(Instant startedAt, Instant lastOutputAt) {}
-
-    /** A synchronous (non-script) command in flight, tracked so it can be cancelled from another request. */
-    private static final class SyncRun {
-        final Process process;
-        final Instant startedAt = Instant.now();
-        volatile boolean cancelled;
-
-        SyncRun(Process process) {
-            this.process = process;
-        }
-    }
-
     private final RuntimeStateRepository runtimeRepo;
-    private final ProjectRepository projectRepo;
     private final ShellCommandFactory shell;
-    private final ConcurrentHashMap<String, ManagedProcess> live = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, SyncRun> syncRuns = new ConcurrentHashMap<>();
-    /**
-     * One lock per launch / command id, so a slow stop (stop command + port kill can take tens of
-     * seconds) only serialises operations on that same launch instead of blocking every other one.
-     */
-    private final ConcurrentHashMap<String, Object> locks = new ConcurrentHashMap<>();
-    private final ScheduledExecutorService watchdog = Executors.newSingleThreadScheduledExecutor(r -> {
-        Thread t = new Thread(r, "pm-command-watchdog");
-        t.setDaemon(true);
-        return t;
-    });
-    /** Set once the JVM starts cascade-killing children, so their forced exits aren't reported as results. */
-    private volatile boolean jvmShuttingDown = false;
-    /** Set when this Spring context closes (incl. DevTools restart); exit callbacks then leave the DB alone. */
-    private volatile boolean contextClosed = false;
+    private final ProcessRegistry registry;
 
     @Value("${pm.logs.dir}")
     private String logsDir;
@@ -76,11 +34,10 @@ public class ProcessSupervisor {
     @Value("${pm.shutdown.kill-children:true}")
     private boolean killChildrenOnShutdown;
 
-    public ProcessSupervisor(RuntimeStateRepository runtimeRepo, ProjectRepository projectRepo,
-                              ShellCommandFactory shell) {
+    public ProcessSupervisor(RuntimeStateRepository runtimeRepo, ShellCommandFactory shell, ProcessRegistry registry) {
         this.runtimeRepo = runtimeRepo;
-        this.projectRepo = projectRepo;
         this.shell = shell;
+        this.registry = registry;
     }
 
     @PostConstruct
@@ -97,23 +54,12 @@ public class ProcessSupervisor {
         }
     }
 
-    @PreDestroy
-    void onShutdown() {
-        // Always runs on context close (including DevTools restart). Only release
-        // our own resources; do NOT kill child projects here.
-        log.info("Context close: detaching {} live process(es) — children keep running", live.size());
-        contextClosed = true;
-        watchdog.shutdownNow();
-        live.values().forEach(ManagedProcess::close);
-        live.clear();
-    }
-
     /** Runs on JVM shutdown only. Safe to assume Spring beans may already be closed. */
     private void cascadeKillOnJvmExit() {
-        jvmShuttingDown = true;
+        registry.markJvmShuttingDown();
         try {
             java.util.Set<Long> pidsToKill = new java.util.HashSet<>();
-            for (ManagedProcess mp : live.values()) {
+            for (ManagedProcess mp : registry.all()) {
                 pidsToKill.add(mp.getPid());
             }
             // runtimeRepo may still be usable; if it fails just stick with the in-memory set.
@@ -136,13 +82,9 @@ public class ProcessSupervisor {
         }
     }
 
-    private Object lockFor(String id) {
-        return locks.computeIfAbsent(id, k -> new Object());
-    }
-
     /** Start a launch of a project. Throws if already running. */
     public ManagedProcess start(Launch launch, Project project) {
-        synchronized (lockFor(launch.getId())) {
+        synchronized (registry.lockFor(launch.getId())) {
             return doStart(launch, project);
         }
     }
@@ -168,7 +110,7 @@ public class ProcessSupervisor {
         }
 
         ManagedProcess mp = new ManagedProcess(launch.getId(), p, new RingBuffer(ringCapacity), Paths.get(logsDir));
-        live.put(launch.getId(), mp);
+        registry.put(launch.getId(), mp);
 
         RuntimeStateEntity state = new RuntimeStateEntity();
         state.setLaunchId(launch.getId());
@@ -191,8 +133,8 @@ public class ProcessSupervisor {
      * output and completes the subscribers on its own.
      */
     private void onLaunchExit(String launchId, ManagedProcess mp) {
-        if (contextClosed || jvmShuttingDown) return;
-        live.remove(launchId, mp);
+        if (registry.isShuttingDown()) return;
+        registry.remove(launchId, mp);
         deleteRuntimeRecordIfPid(launchId, mp.getPid());
     }
 
@@ -212,13 +154,11 @@ public class ProcessSupervisor {
      */
     @Scheduled(initialDelay = 2_000, fixedDelay = 10_000)
     void purgeStaleRuntimeState() {
-        if (contextClosed || jvmShuttingDown) return;
-        live.forEach((id, mp) -> {
-            if (!mp.isAlive()) live.remove(id, mp);
-        });
+        if (registry.isShuttingDown()) return;
+        registry.removeDead();
         try {
             for (RuntimeStateEntity st : runtimeRepo.findAll()) {
-                if (live.containsKey(st.getLaunchId())) continue;
+                if (registry.get(st.getLaunchId()) != null) continue;
                 boolean alive = ProcessHandle.of(st.getPid()).map(ProcessHandle::isAlive).orElse(false);
                 if (!alive) {
                     deleteRuntimeRecordIfPid(st.getLaunchId(), st.getPid());
@@ -232,13 +172,13 @@ public class ProcessSupervisor {
 
     /** Stop a launch: optional stop command -> kill process tree -> kill by ports. */
     public void stop(Launch launch, Project project) {
-        synchronized (lockFor(launch.getId())) {
+        synchronized (registry.lockFor(launch.getId())) {
             doStop(launch, project);
         }
     }
 
     private void doStop(Launch launch, Project project) {
-        ManagedProcess mp = live.get(launch.getId());
+        ManagedProcess mp = registry.get(launch.getId());
         Optional<RuntimeStateEntity> stateOpt = runtimeRepo.findById(launch.getId());
 
         // 1) Run user-provided stop command if any.
@@ -258,7 +198,7 @@ public class ProcessSupervisor {
         // 2) Destroy process tree via ProcessHandle.
         Long pid = mp != null ? mp.getPid() : stateOpt.map(RuntimeStateEntity::getPid).orElse(null);
         if (pid != null) {
-            killTree(pid);
+            ProcessTrees.killTree(pid);
         }
 
         // 3) Belt-and-braces: kill anything still listening on declared ports.
@@ -271,233 +211,10 @@ public class ProcessSupervisor {
         // the race-tolerant helper instead of deleting the (possibly already gone) entity directly.
         if (mp != null) {
             mp.close();
-            live.remove(launch.getId(), mp);
+            registry.remove(launch.getId(), mp);
         }
         stateOpt.ifPresent(st -> deleteRuntimeRecordIfPid(launch.getId(), st.getPid()));
         log.info("Stopped {} / {} (pid={})", project.getName(), launch.getName(), pid);
-    }
-
-    /**
-     * Run one of the project's maintenance commands synchronously. When the command requires it,
-     * the caller must ensure no launch of this project is running so build artifacts
-     * (target/, node_modules, ...) are not locked. Returns the combined stdout/stderr.
-     * Deliberately not {@code synchronized}: a long command must not block start/stop of other
-     * launches. It is tracked in {@link #syncRuns} so {@link #stopCommand} can cancel it, and a
-     * timeout kills the whole process tree rather than just the PowerShell wrapper.
-     */
-    public String runCommand(Project project, ProjectCommand command) {
-        if (command.getCommand() == null || command.getCommand().isBlank()) {
-            throw new IllegalStateException("No command configured for: " + command.getName());
-        }
-        if (isCommandRunning(command.getId())) {
-            throw new IllegalStateException("Command '" + command.getName() + "' is already running.");
-        }
-
-        File workDir = new File(project.getRootDirectory());
-        if (!workDir.isDirectory()) {
-            throw new IllegalArgumentException("Root directory does not exist: " + project.getRootDirectory());
-        }
-
-        int timeoutSeconds = command.getTimeoutSeconds() != null && command.getTimeoutSeconds() > 0
-                ? command.getTimeoutSeconds()
-                : 120;
-
-        ProcessBuilder pb = shell.forCommand(command.getCommand(), workDir);
-
-        SyncRun run = null;
-        try {
-            Process p = pb.start();
-            run = new SyncRun(p);
-            if (syncRuns.putIfAbsent(command.getId(), run) != null) {
-                killTree(p.pid());
-                throw new IllegalStateException("Command '" + command.getName() + "' is already running.");
-            }
-            java.util.concurrent.CompletableFuture<String> outputFuture = readAllAsync(p.getInputStream());
-            boolean finished = p.waitFor(timeoutSeconds, TimeUnit.SECONDS);
-            if (!finished) {
-                killTree(p.pid());
-                throw new CommandTimeoutException(
-                        "Command '" + command.getName() + "' timed out after " + timeoutSeconds + "s for: " + project.getName());
-            }
-            if (run.cancelled) {
-                throw new CommandCancelledException(
-                        "Command '" + command.getName() + "' was stopped for: " + project.getName());
-            }
-            String output;
-            try {
-                output = outputFuture.get(5, TimeUnit.SECONDS);
-            } catch (java.util.concurrent.TimeoutException te) {
-                output = "";
-            }
-            int exit = p.exitValue();
-            if (exit != 0) {
-                throw new CommandFailedException(
-                        "Command '" + command.getName() + "' failed (exit " + exit + "):\n" + output, exit);
-            }
-            log.info("Ran command '{}' on {} (cmd={})", command.getName(), project.getName(), command.getCommand());
-            return output;
-        } catch (IOException | InterruptedException | java.util.concurrent.ExecutionException e) {
-            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
-            throw new RuntimeException(
-                    "Command '" + command.getName() + "' failed for " + project.getName() + ": " + e.getMessage(), e);
-        } finally {
-            if (run != null) syncRuns.remove(command.getId(), run);
-        }
-    }
-
-    /**
-     * Run a long-running script command asynchronously: start it in the background as a managed
-     * process, stream its output to the logs (keyed by command id), and return immediately. Unlike
-     * {@link #runCommand} there is no default timeout — use this for builds that may take minutes.
-     * An explicit {@code timeoutSeconds} on the command acts as a maximum run time, after which the
-     * process tree is killed; it can also be stopped at any time via {@link #stopCommand}.
-     * {@code onExit} (optional) receives how the script ended when it finishes; it is
-     * not called when the JVM is shutting down.
-     */
-    public void runCommandAsync(Project project, ProjectCommand command, Consumer<CommandExit> onExit) {
-        synchronized (lockFor(command.getId())) {
-            doRunCommandAsync(project, command, onExit);
-        }
-    }
-
-    private void doRunCommandAsync(Project project, ProjectCommand command, Consumer<CommandExit> onExit) {
-        if (command.getCommand() == null || command.getCommand().isBlank()) {
-            throw new IllegalStateException("No command configured for: " + command.getName());
-        }
-        ManagedProcess existing = live.get(command.getId());
-        if (existing != null && existing.isAlive()) {
-            throw new IllegalStateException("Command '" + command.getName() + "' is already running.");
-        }
-
-        File workDir = new File(project.getRootDirectory());
-        if (!workDir.isDirectory()) {
-            throw new IllegalArgumentException("Root directory does not exist: " + project.getRootDirectory());
-        }
-
-        ProcessBuilder pb = shell.forCommand(command.getCommand(), workDir);
-
-        Process p;
-        try {
-            p = pb.start();
-        } catch (IOException e) {
-            throw new RuntimeException("Failed to start command '" + command.getName() + "': " + e.getMessage(), e);
-        }
-
-        ManagedProcess mp = new ManagedProcess(command.getId(), p, new RingBuffer(ringCapacity), Paths.get(logsDir));
-        live.put(command.getId(), mp);
-
-        Integer timeout = command.getTimeoutSeconds();
-        ScheduledFuture<?> timeoutTask = null;
-        if (timeout != null && timeout > 0) {
-            timeoutTask = watchdog.schedule(() -> {
-                if (mp.isAlive()) {
-                    mp.markTimedOut();
-                    mp.note("[pm] timed out after " + timeout + "s — killing process tree");
-                    killTree(mp.getPid());
-                }
-            }, timeout, TimeUnit.SECONDS);
-        }
-        final ScheduledFuture<?> timeoutTaskRef = timeoutTask;
-
-        // Evict from the live registry once the script finishes; the archived log file remains.
-        p.onExit().thenRun(() -> {
-            if (timeoutTaskRef != null) timeoutTaskRef.cancel(false);
-            live.remove(command.getId(), mp);
-            if (onExit != null && !jvmShuttingDown) {
-                try {
-                    onExit.accept(new CommandExit(p.exitValue(), mp.isCancelRequested(), mp.isTimedOut()));
-                } catch (RuntimeException e) {
-                    log.warn("Exit callback for command '{}' failed: {}", command.getName(), e.toString());
-                }
-            }
-        });
-
-        log.info("Started script command '{}' on {} (pid={}, cmd={})",
-                command.getName(), project.getName(), p.pid(), command.getCommand());
-    }
-
-    /**
-     * Stop a running command (script or synchronous) by killing its whole process tree.
-     * Not {@code synchronized} so it can never queue behind another long operation.
-     * Returns true when something was actually running and got stopped.
-     */
-    public boolean stopCommand(String commandId) {
-        boolean stopped = false;
-
-        ManagedProcess mp = live.get(commandId);
-        if (mp != null && mp.isAlive()) {
-            mp.markCancelRequested();
-            mp.note("[pm] stop requested — killing process tree (pid=" + mp.getPid() + ")");
-            killTree(mp.getPid());
-            try {
-                mp.getProcess().waitFor(5, TimeUnit.SECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-            stopped = true;
-        }
-
-        SyncRun run = syncRuns.get(commandId);
-        if (run != null && run.process.isAlive()) {
-            run.cancelled = true;
-            killTree(run.process.pid());
-            stopped = true;
-        }
-
-        if (stopped) log.info("Stopped command {}", commandId);
-        return stopped;
-    }
-
-    /** True while a command (script or synchronous) is still running. */
-    public boolean isCommandRunning(String commandId) {
-        return commandRunState(commandId).isPresent();
-    }
-
-    public Optional<CommandRunState> commandRunState(String commandId) {
-        ManagedProcess mp = live.get(commandId);
-        if (mp != null && mp.isAlive()) {
-            return Optional.of(new CommandRunState(mp.getStartedAt(), mp.getLastOutputAt()));
-        }
-        SyncRun run = syncRuns.get(commandId);
-        if (run != null && run.process.isAlive()) {
-            return Optional.of(new CommandRunState(run.startedAt, null));
-        }
-        return Optional.empty();
-    }
-
-    /**
-     * Kill a process and everything it spawned. Descendants are snapshotted twice (a dying build
-     * tool can spawn a last child), then the root is killed; {@code taskkill /T /F} is the fallback
-     * if the root survives.
-     */
-    static void killTree(long pid) {
-        Optional<ProcessHandle> root = ProcessHandle.of(pid);
-        if (root.isEmpty()) return;
-        ProcessHandle h = root.get();
-        for (int pass = 0; pass < 2; pass++) {
-            h.descendants().forEach(d -> {
-                log.debug("destroyForcibly descendant pid={}", d.pid());
-                d.destroyForcibly();
-            });
-        }
-        log.debug("destroyForcibly root pid={}", h.pid());
-        h.destroyForcibly();
-        try {
-            h.onExit().get(2, TimeUnit.SECONDS);
-        } catch (Exception e) {
-            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
-            if (!h.isAlive()) return;
-            try {
-                Process tk = new ProcessBuilder("taskkill", "/PID", String.valueOf(pid), "/T", "/F")
-                        .redirectErrorStream(true)
-                        .redirectOutput(ProcessBuilder.Redirect.DISCARD)
-                        .start();
-                if (!tk.waitFor(5, TimeUnit.SECONDS)) tk.destroyForcibly();
-            } catch (IOException | InterruptedException ex) {
-                if (ex instanceof InterruptedException) Thread.currentThread().interrupt();
-                log.warn("taskkill fallback failed for pid={}: {}", pid, ex.getMessage());
-            }
-        }
     }
 
     /**
@@ -505,7 +222,7 @@ public class ProcessSupervisor {
      * by {@link #purgeStaleRuntimeState()}, never here.
      */
     public ProjectStatus statusOf(String launchId) {
-        ManagedProcess mp = live.get(launchId);
+        ManagedProcess mp = registry.get(launchId);
         if (mp != null) {
             return mp.isAlive() ? ProjectStatus.RUNNING : ProjectStatus.STOPPED;
         }
@@ -516,8 +233,8 @@ public class ProcessSupervisor {
         return attached ? ProjectStatus.ATTACHED : ProjectStatus.STOPPED;
     }
 
-    public Optional<ManagedProcess> getLive(String projectId) {
-        return Optional.ofNullable(live.get(projectId));
+    public Optional<ManagedProcess> getLive(String launchId) {
+        return Optional.ofNullable(registry.get(launchId));
     }
 
     public Optional<RuntimeStateEntity> getRuntimeState(String projectId) {
@@ -531,8 +248,9 @@ public class ProcessSupervisor {
 
     /** Detect the actual TCP ports that the launch's process tree is listening on. */
     public List<Integer> detectListeningPorts(String launchId) {
-        Long pid = live.containsKey(launchId)
-                ? live.get(launchId).getPid()
+        ManagedProcess mp = registry.get(launchId);
+        Long pid = mp != null
+                ? mp.getPid()
                 : runtimeRepo.findById(launchId).map(RuntimeStateEntity::getPid).orElse(null);
         if (pid == null) return List.of();
 
@@ -564,17 +282,4 @@ public class ProcessSupervisor {
         return filtered;
     }
 
-    /**
-     * Reads a process's stdout fully on a daemon thread so a hung child cannot block the
-     * caller past its waitFor timeout. The caller bounds the wait via waitFor + future timeout.
-     */
-    private static java.util.concurrent.CompletableFuture<String> readAllAsync(java.io.InputStream in) {
-        return java.util.concurrent.CompletableFuture.supplyAsync(() -> {
-            try {
-                return new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
-            } catch (IOException e) {
-                return "";
-            }
-        });
-    }
 }

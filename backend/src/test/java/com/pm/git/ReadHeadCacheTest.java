@@ -1,7 +1,6 @@
 package com.pm.git;
 
 import com.pm.project.Project;
-import com.pm.project.ProjectRepository;
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.revwalk.RevCommit;
 import org.junit.jupiter.api.Test;
@@ -11,14 +10,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
 
 class ReadHeadCacheTest {
 
     @TempDir
     Path repoDir;
 
-    private final GitService git = new GitService(mock(ProjectRepository.class));
+    private final GitHeadReader git = new GitHeadReader();
 
     private RevCommit commit(Git g, String msg) throws Exception {
         Files.writeString(repoDir.resolve("f.txt"), msg);

@@ -1,7 +1,7 @@
 package com.pm.logs;
 
 import com.pm.process.ManagedProcess;
-import com.pm.process.ProcessSupervisor;
+import com.pm.process.ProcessRegistry;
 import com.pm.project.ProjectService;
 import com.pm.project.ProjectCommandRepository;
 import lombok.RequiredArgsConstructor;
@@ -34,12 +34,12 @@ public class CommandLogsController {
     private static final String END_OF_TAIL = "[pm] (end of archived log — run the command again to resume live streaming)";
 
     private final ProjectCommandRepository repo;
-    private final ProcessSupervisor supervisor;
+    private final ProcessRegistry processes;
     private final LogFileService logFiles;
 
     @GetMapping
     public List<String> tail(@PathVariable String id, @RequestParam(defaultValue = "500") int tail) {
-        ManagedProcess mp = supervisor.getLive(id).orElse(null);
+        ManagedProcess mp = processes.getLive(id).orElse(null);
         return mp == null ? Collections.emptyList() : mp.getLogs().tail(tail);
     }
 
@@ -48,7 +48,7 @@ public class CommandLogsController {
     public SseEmitter stream(@PathVariable String id) {
         String name = requireName(id);
         SseEmitter emitter = new SseEmitter(0L); // no timeout
-        ManagedProcess mp = supervisor.getLive(id).orElse(null);
+        ManagedProcess mp = processes.getLive(id).orElse(null);
         if (mp != null) {
             mp.subscribe(emitter);
         } else {

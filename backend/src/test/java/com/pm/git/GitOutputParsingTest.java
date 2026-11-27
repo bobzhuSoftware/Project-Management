@@ -10,7 +10,7 @@ class GitOutputParsingTest {
 
     @Test
     void parsesNameStatusIncludingRenames() {
-        List<GitFileChange> files = GitService.parseNameStatus(
+        List<GitFileChange> files = GitDiffService.parseNameStatus(
                 "A\tsrc/New.java\nD\told.txt\r\nM\tREADME.md\nR100\ta/Old.java\ta/Renamed.java\n\nbogus\n");
 
         assertThat(files).extracting(f -> f.type + " " + f.path).containsExactly(

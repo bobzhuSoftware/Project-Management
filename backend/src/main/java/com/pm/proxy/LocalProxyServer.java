@@ -8,19 +8,21 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
-import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
+
+import static com.pm.proxy.HttpHead.*;
+import static com.pm.proxy.HttpStreams.*;
+import static com.pm.proxy.ProxyForwarder.*;
+import static com.pm.proxy.ProxyPages.*;
 
 /**
  * Rung 1 reverse proxy. Listens on {@code pm.proxy.port} (80, falling back to 7777) and
@@ -33,11 +35,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 @Component
 public class LocalProxyServer {
 
-    private static final int MAX_HEADER_BYTES = 64 * 1024;
-    private static final int UPSTREAM_CONNECT_TIMEOUT_MS = 3000;
     // How long an idle keep-alive connection waits for the next request before we close it.
-    private static final int KEEPALIVE_IDLE_MS = 30_000;
-    private static final byte[] HEADER_END = {'\r', '\n', '\r', '\n'};
+;
 
     private final RouteRegistry routes;
     private final FirewallAllowedPorts firewallPorts;
@@ -222,7 +221,7 @@ public class LocalProxyServer {
             // LAN clients only ever see launches explicitly shared over Wi-Fi; localhost sees all.
             boolean fromLan = !client.getInetAddress().isLoopbackAddress();
             InputStream in = client.getInputStream();
-            byte[] head = readHead(in);
+            byte[] head = HttpHead.readHead(in);
             if (head == null) { client.close(); return; }
 
             String host = HttpHead.parseHost(head);
@@ -232,31 +231,31 @@ public class LocalProxyServer {
             Optional<TunnelRegistry.Entry> tunnel = tunnels.lookup(host);
             if (tunnel.isPresent()) { handleTunnel(client, in, head, tunnel.get()); return; }
             // A tunnel-style host that isn't registered (stale/expired) must never see the index.
-            if (host != null && host.endsWith(".trycloudflare.com")) { serveOpaque(client); return; }
+            if (host != null && host.endsWith(".trycloudflare.com")) { ProxyPages.serveOpaque(client); return; }
 
             String alias = HttpHead.aliasFromHost(host);
 
             if (alias == null) {
                 // Never expose the project index over the LAN — it would name everything.
-                if (fromLan) { serveOpaque(client); return; }
+                if (fromLan) { ProxyPages.serveOpaque(client); return; }
                 serveIndex(client);
                 return;
             }
             if (fromLan) {
                 Reach reach = routes.reachOf(alias).orElse(null);
                 // Admission control: unknown and not-shared look identical, revealing nothing.
-                if (reach == null || reach == Reach.LOCAL) { serveOpaque(client); return; }
+                if (reach == null || reach == Reach.LOCAL) { ProxyPages.serveOpaque(client); return; }
             }
             Optional<Integer> port = routes.resolvePort(alias);
             if (port.isEmpty()) {
-                if (fromLan) { serveOpaque(client); return; }
+                if (fromLan) { ProxyPages.serveOpaque(client); return; }
                 serveUnavailable(client, alias);
                 return;
             }
             proxyKeepAlive(client, in, head, requestHead -> {
                 Optional<Integer> p = routes.resolvePort(alias);
                 if (p.isPresent()) return p.get();
-                if (fromLan) serveOpaque(client); else serveUnavailable(client, alias);
+                if (fromLan) ProxyPages.serveOpaque(client); else ProxyPages.serveUnavailable(client, alias);
                 return -1;
             });
         } catch (IOException e) {
@@ -280,10 +279,10 @@ public class LocalProxyServer {
         boolean cookieValid = entry.key().equals(cookieKey);
         boolean queryValid = entry.key().equals(queryKey);
 
-        if (!cookieValid && !queryValid) { serveOpaque(client); return; }
+        if (!cookieValid && !queryValid) { ProxyPages.serveOpaque(client); return; }
 
         Optional<Integer> port = routes.resolvePort(entry.alias());
-        if (port.isEmpty()) { serveShareIdle(client); return; }
+        if (port.isEmpty()) { ProxyPages.serveShareIdle(client); return; }
 
         // Browser first hit with the key: set the cookie and redirect to the clean URL.
         if (queryValid && !cookieValid && "GET".equalsIgnoreCase(method)) {
@@ -295,334 +294,11 @@ public class LocalProxyServer {
             String reqTarget = HttpHead.parseRequestLine(requestHead)[1];
             String ck = HttpHead.parseCookie(requestHead, "pm_share");
             String qk = HttpHead.queryParam(reqTarget, "key");
-            if (!entry.key().equals(ck) && !entry.key().equals(qk)) { serveOpaque(client); return -1; }
+            if (!entry.key().equals(ck) && !entry.key().equals(qk)) { ProxyPages.serveOpaque(client); return -1; }
             Optional<Integer> p = routes.resolvePort(entry.alias());
-            if (p.isEmpty()) { serveShareIdle(client); return -1; }
+            if (p.isEmpty()) { ProxyPages.serveShareIdle(client); return -1; }
             return p.get();
         });
-    }
-
-    private void redirectWithCookie(Socket client, String location, String key) {
-        try {
-            String header = "HTTP/1.1 302 Found\r\n"
-                    + "Location: " + location + "\r\n"
-                    + "Set-Cookie: pm_share=" + key + "; Path=/; HttpOnly; SameSite=Lax; Secure\r\n"
-                    + "Content-Length: 0\r\n"
-                    + "Connection: close\r\n\r\n";
-            OutputStream out = client.getOutputStream();
-            out.write(header.getBytes(StandardCharsets.ISO_8859_1));
-            out.flush();
-        } catch (IOException ignored) {
-        } finally {
-            closeQuietly(client);
-        }
-    }
-
-    /** Shown when the key is valid but the shared launch isn't listening right now. */
-    private void serveShareIdle(Socket client) {
-        String html = "<!doctype html><html><head><meta charset='utf-8'>"
-                + "<meta name='viewport' content='width=device-width, initial-scale=1'>"
-                + "<title>Not running</title><style>"
-                + "body{font:14px/1.6 -apple-system,Segoe UI,Roboto,Arial,sans-serif;margin:4rem auto;max-width:480px;color:#1b1f24;padding:0 1rem}"
-                + "</style></head><body><h1>Nothing is running here yet</h1>"
-                + "<p>This shared app isn't listening right now. Try again once it's started.</p></body></html>";
-        sendHtml(client, 503, "Service Unavailable", html);
-    }
-
-    /** Reads bytes up to and including the blank line that ends the request head. */
-    private byte[] readHead(InputStream in) throws IOException {
-        ByteArrayOutputStream buf = new ByteArrayOutputStream(1024);
-        int matched = 0;
-        int b;
-        while ((b = in.read()) != -1) {
-            buf.write(b);
-            matched = (b == HEADER_END[matched]) ? matched + 1 : (b == '\r' ? 1 : 0);
-            if (matched == HEADER_END.length) return buf.toByteArray();
-            if (buf.size() > MAX_HEADER_BYTES) return null;
-        }
-        return buf.size() > 0 ? buf.toByteArray() : null;
-    }
-
-    /** Resolves the live upstream port for a request head, or writes a terminal response and returns -1. */
-    @FunctionalInterface
-    private interface UpstreamResolver {
-        int resolve(byte[] head) throws IOException;
-    }
-
-    private enum Exchange { KEEP_ALIVE, CLOSE }
-
-    /**
-     * Proxies one client connection, keeping it alive across requests so the client (a browser, a
-     * phone hitting {@code <alias>.local}, or cloudflared) reuses a single TCP connection for many
-     * assets instead of reconnecting per request. Every request head is re-parsed and its
-     * Host/Origin rewritten for the upstream, so the CORS/host-check fix that previously required
-     * {@code Connection: close} on the client leg still holds — without paying a reconnect each time.
-     */
-    private void proxyKeepAlive(Socket client, InputStream clientIn, byte[] firstHead, UpstreamResolver resolver) {
-        OutputStream clientOut;
-        try { clientOut = client.getOutputStream(); }
-        catch (IOException e) { closeQuietly(client); return; }
-        byte[] head = firstHead;
-        try {
-            while (head != null) {
-                int port = resolver.resolve(head);
-                if (port <= 0) return; // resolver already wrote a terminal response and closed the socket
-                if (proxyExchange(client, clientIn, clientOut, head, port) != Exchange.KEEP_ALIVE) return;
-                try { client.setSoTimeout(KEEPALIVE_IDLE_MS); } catch (IOException ignored) {}
-                head = readHead(clientIn);
-                try { client.setSoTimeout(0); } catch (IOException ignored) {}
-            }
-        } catch (IOException e) {
-            log.debug("Proxy keep-alive ended: {}", e.getMessage());
-        } finally {
-            closeQuietly(client);
-        }
-    }
-
-    /** Performs one request/response against the upstream. Returns whether the client may be reused. */
-    private Exchange proxyExchange(Socket client, InputStream clientIn, OutputStream clientOut, byte[] head, int port) {
-        boolean webSocket = isWebSocketUpgrade(head);
-        boolean headMethod = "HEAD".equalsIgnoreCase(HttpHead.parseRequestLine(head)[0]);
-        boolean clientWantsClose = headerHasToken(head, "connection", "close");
-        Socket upstream = new Socket();
-        try {
-            upstream.connect(new InetSocketAddress("127.0.0.1", port), UPSTREAM_CONNECT_TIMEOUT_MS);
-            upstream.setTcpNoDelay(true);
-            OutputStream upOut = upstream.getOutputStream();
-            InputStream upIn = upstream.getInputStream();
-            // Rewrite Host to the upstream origin and drop Origin so dev-server host checks pass and
-            // strict server-side CORS allowlists accept traffic via <alias>.localhost/.local/tunnel.
-            upOut.write(HttpHead.rewriteHeadForUpstream(head, port));
-            forwardRequestBody(clientIn, upOut, head);
-            upOut.flush();
-
-            if (webSocket) {
-                rawBidirectionalPump(client, clientIn, upstream);
-                return Exchange.CLOSE;
-            }
-
-            byte[] respHead = readHead(upIn);
-            if (respHead == null) return Exchange.CLOSE;
-            boolean keepAlive = !clientWantsClose;
-            writeResponse(clientOut, respHead, upIn, headMethod, keepAlive);
-            return keepAlive ? Exchange.KEEP_ALIVE : Exchange.CLOSE;
-        } catch (IOException e) {
-            log.debug("Proxy upstream 127.0.0.1:{} error: {}", port, e.getMessage());
-            return Exchange.CLOSE;
-        } finally {
-            closeQuietly(upstream);
-        }
-    }
-
-    /**
-     * Streams the upstream response to the client, keeping the client connection alive. A response
-     * that already delimits its body (Content-Length or chunked) is forwarded verbatim; one that
-     * relied on connection-close to signal its end is re-framed as {@code chunked} so the client
-     * still knows where it ends without the connection closing. Nothing is buffered, so streaming
-     * (SSE, large downloads) is preserved.
-     */
-    private void writeResponse(OutputStream clientOut, byte[] respHead, InputStream upIn,
-                               boolean headMethod, boolean keepAlive) throws IOException {
-        int status = parseStatusCode(respHead);
-        boolean chunked = headerHasToken(respHead, "transfer-encoding", "chunked");
-        long contentLength = headerLong(respHead, "content-length", -1);
-        boolean noBody = headMethod || status == 204 || status == 304 || (status >= 100 && status < 200);
-        boolean reChunk = !noBody && !chunked && contentLength < 0;
-
-        clientOut.write(rewriteResponseHead(respHead, keepAlive, reChunk));
-        if (noBody) { clientOut.flush(); return; }
-        if (chunked) {
-            copyChunkedBody(upIn, clientOut);
-        } else if (contentLength >= 0) {
-            copyExact(upIn, clientOut, contentLength);
-        } else {
-            reChunkToClient(upIn, clientOut);
-        }
-        clientOut.flush();
-    }
-
-    /** Forwards a request body to the upstream, delimited by Content-Length or chunked framing. */
-    private void forwardRequestBody(InputStream clientIn, OutputStream upOut, byte[] head) throws IOException {
-        if (headerHasToken(head, "transfer-encoding", "chunked")) {
-            copyChunkedBody(clientIn, upOut);
-        } else {
-            long len = headerLong(head, "content-length", 0);
-            if (len > 0) copyExact(clientIn, upOut, len);
-        }
-    }
-
-    /** Bidirectional raw byte pump for WebSocket/HMR upgrades (request head already sent upstream). */
-    private void rawBidirectionalPump(Socket client, InputStream clientIn, Socket upstream) {
-        Thread c2u = new Thread(() -> {
-            pump(clientIn, upstream);
-            shutdownOutput(upstream);
-        }, "pm-proxy-c2u");
-        c2u.setDaemon(true);
-        c2u.start();
-        try {
-            pump(upstream.getInputStream(), client.getOutputStream());
-        } catch (IOException ignored) {
-        }
-        shutdownOutput(client);
-        try { c2u.join(2000); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
-    }
-
-    private void copyExact(InputStream from, OutputStream to, long n) throws IOException {
-        byte[] buffer = new byte[16 * 1024];
-        long remaining = n;
-        while (remaining > 0) {
-            int want = (int) Math.min(buffer.length, remaining);
-            int read = from.read(buffer, 0, want);
-            if (read == -1) break;
-            to.write(buffer, 0, read);
-            remaining -= read;
-        }
-        to.flush();
-    }
-
-    /** Copies a chunked body verbatim (both sides speak chunked) while parsing sizes to find its end. */
-    private void copyChunkedBody(InputStream from, OutputStream to) throws IOException {
-        while (true) {
-            ByteArrayOutputStream line = new ByteArrayOutputStream(16);
-            int b;
-            while ((b = from.read()) != -1) {
-                line.write(b);
-                if (b == '\n') break;
-            }
-            if (b == -1) { to.flush(); return; }
-            to.write(line.toByteArray());
-            String sizeLine = line.toString(StandardCharsets.ISO_8859_1).trim();
-            int semi = sizeLine.indexOf(';');
-            if (semi >= 0) sizeLine = sizeLine.substring(0, semi).trim();
-            int size;
-            try { size = Integer.parseInt(sizeLine, 16); }
-            catch (NumberFormatException e) { to.flush(); return; }
-            if (size == 0) {
-                // Trailer headers up to and including the terminating blank line.
-                int prev = -1, cur;
-                while ((cur = from.read()) != -1) {
-                    to.write(cur);
-                    if (prev == '\n' && cur == '\n') break;
-                    if (cur == '\n' && prev == '\r') { prev = cur; continue; }
-                    prev = cur;
-                }
-                to.flush();
-                return;
-            }
-            copyExact(from, to, size + 2L); // chunk data plus its trailing CRLF
-        }
-    }
-
-    /** Re-frames a connection-delimited upstream body as chunked so the client stays keep-alive. */
-    private void reChunkToClient(InputStream from, OutputStream to) throws IOException {
-        byte[] buffer = new byte[16 * 1024];
-        int n;
-        while ((n = from.read(buffer)) != -1) {
-            to.write((Integer.toHexString(n) + "\r\n").getBytes(StandardCharsets.ISO_8859_1));
-            to.write(buffer, 0, n);
-            to.write("\r\n".getBytes(StandardCharsets.ISO_8859_1));
-            to.flush();
-        }
-        to.write("0\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
-        to.flush();
-    }
-
-    /** Rewrites a response head: normalises to HTTP/1.1, drops hop-by-hop headers, sets framing. */
-    private byte[] rewriteResponseHead(byte[] head, boolean keepAlive, boolean reChunk) {
-        String text = new String(head, StandardCharsets.ISO_8859_1);
-        String[] lines = text.split("\r\n", -1);
-        java.util.List<String> out = new java.util.ArrayList<>(lines.length + 2);
-        boolean inHeaders = true;
-        boolean injected = false;
-        boolean first = true;
-        for (String line : lines) {
-            if (first) {
-                out.add(line.startsWith("HTTP/1.0") ? "HTTP/1.1" + line.substring("HTTP/1.0".length()) : line);
-                first = false;
-                continue;
-            }
-            if (inHeaders && line.isEmpty()) {
-                if (!injected) {
-                    out.add("Connection: " + (keepAlive ? "keep-alive" : "close"));
-                    if (reChunk) out.add("Transfer-Encoding: chunked");
-                    injected = true;
-                }
-                inHeaders = false;
-                out.add(line);
-                continue;
-            }
-            if (inHeaders) {
-                int colon = line.indexOf(':');
-                if (colon > 0) {
-                    String name = line.substring(0, colon).trim();
-                    if (name.equalsIgnoreCase("connection")
-                            || name.equalsIgnoreCase("keep-alive")
-                            || name.equalsIgnoreCase("proxy-connection")) continue;
-                }
-            }
-            out.add(line);
-        }
-        return String.join("\r\n", out).getBytes(StandardCharsets.ISO_8859_1);
-    }
-
-    private boolean isWebSocketUpgrade(byte[] head) {
-        String upgrade = headerValue(head, "upgrade");
-        if (upgrade != null && !upgrade.isBlank()) return true;
-        return headerHasToken(head, "connection", "upgrade");
-    }
-
-    private int parseStatusCode(byte[] head) {
-        String text = new String(head, StandardCharsets.ISO_8859_1);
-        int eol = text.indexOf("\r\n");
-        String line = eol >= 0 ? text.substring(0, eol) : text;
-        String[] parts = line.split(" ");
-        if (parts.length < 2) return 0;
-        try { return Integer.parseInt(parts[1]); } catch (NumberFormatException e) { return 0; }
-    }
-
-    private String headerValue(byte[] head, String name) {
-        String text = new String(head, StandardCharsets.ISO_8859_1);
-        for (String line : text.split("\r\n")) {
-            int colon = line.indexOf(':');
-            if (colon > 0 && line.substring(0, colon).trim().equalsIgnoreCase(name)) {
-                return line.substring(colon + 1).trim();
-            }
-        }
-        return null;
-    }
-
-    private boolean headerHasToken(byte[] head, String name, String token) {
-        String value = headerValue(head, name);
-        if (value == null) return false;
-        for (String part : value.split(",")) {
-            if (part.trim().equalsIgnoreCase(token)) return true;
-        }
-        return false;
-    }
-
-    private long headerLong(byte[] head, String name, long fallback) {
-        String value = headerValue(head, name);
-        if (value == null) return fallback;
-        try { return Long.parseLong(value.trim()); } catch (NumberFormatException e) { return fallback; }
-    }
-
-    private void pump(InputStream from, OutputStream to) {
-        byte[] buffer = new byte[16 * 1024];
-        try {
-            int n;
-            while ((n = from.read(buffer)) != -1) {
-                to.write(buffer, 0, n);
-                to.flush();
-            }
-        } catch (IOException ignored) {
-            // Either side closed — normal for keep-alive / websocket teardown.
-        }
-    }
-
-    private void pump(InputStream from, Socket toSocket) {
-        try {
-            pump(from, toSocket.getOutputStream());
-        } catch (IOException ignored) {}
     }
 
     // ---- static content -------------------------------------------------
@@ -635,14 +311,14 @@ public class LocalProxyServer {
         }
         String suffix = boundPort == 80 ? "" : ":" + boundPort;
         for (Route r : list) {
-            String url = "http://" + esc(r.alias()) + ".localhost" + suffix;
+            String url = "http://" + ProxyPages.esc(r.alias()) + ".localhost" + suffix;
             boolean up = r.port() != null;
             String portCell = up ? String.valueOf(r.port()) : "—";
             String link = up
-                    ? "<a href='" + url + "'>" + esc(r.alias()) + ".localhost</a>"
-                    : "<span class='muted'>" + esc(r.alias()) + ".localhost</span>";
-            rows.append("<tr><td>").append(esc(r.projectName()))
-                    .append("<div class='sub'>").append(esc(r.launchName())).append("</div></td>")
+                    ? "<a href='" + url + "'>" + ProxyPages.esc(r.alias()) + ".localhost</a>"
+                    : "<span class='muted'>" + ProxyPages.esc(r.alias()) + ".localhost</span>";
+            rows.append("<tr><td>").append(ProxyPages.esc(r.projectName()))
+                    .append("<div class='sub'>").append(ProxyPages.esc(r.launchName())).append("</div></td>")
                     .append("<td>").append(link).append("</td>")
                     .append("<td><span class='badge ").append(r.status()).append("'>")
                     .append(r.status()).append("</span></td>")
@@ -668,52 +344,4 @@ public class LocalProxyServer {
         sendHtml(client, 200, "OK", html);
     }
 
-    private void serveUnavailable(Socket client, String alias) {
-        String html = "<!doctype html><html><head><meta charset='utf-8'>"
-                + "<title>Not reachable</title><style>"
-                + "body{font:14px/1.6 -apple-system,Segoe UI,Roboto,Arial,sans-serif;margin:4rem auto;max-width:520px;color:#1b1f24;padding:0 1rem}"
-                + "code{background:#f3f4f6;padding:.1rem .35rem;border-radius:.25rem}</style></head><body>"
-                + "<h1>Nothing is answering here yet</h1>"
-                + "<p><code>" + esc(alias) + ".localhost</code> isn't a running project right now — "
-                + "it may be stopped, or the name doesn't exist.</p></body></html>";
-        sendHtml(client, 502, "Bad Gateway", html);
-    }
-
-    /** Identical opaque response for unknown and not-shared hosts over the LAN — names nothing. */
-    private void serveOpaque(Socket client) {
-        sendHtml(client, 404, "Not Found",
-                "<!doctype html><html><head><meta charset='utf-8'><title>404</title></head>"
-                        + "<body></body></html>");
-    }
-
-    private void sendHtml(Socket client, int status, String reason, String html) {
-        try {
-            byte[] body = html.getBytes(StandardCharsets.UTF_8);
-            String header = "HTTP/1.1 " + status + " " + reason + "\r\n"
-                    + "Content-Type: text/html; charset=utf-8\r\n"
-                    + "Content-Length: " + body.length + "\r\n"
-                    + "Connection: close\r\n\r\n";
-            OutputStream out = client.getOutputStream();
-            out.write(header.getBytes(StandardCharsets.ISO_8859_1));
-            out.write(body);
-            out.flush();
-        } catch (IOException ignored) {
-        } finally {
-            closeQuietly(client);
-        }
-    }
-
-    private static String esc(String s) {
-        if (s == null) return "";
-        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-                .replace("\"", "&quot;").replace("'", "&#39;");
-    }
-
-    private static void shutdownOutput(Socket s) {
-        try { if (!s.isClosed() && !s.isOutputShutdown()) s.shutdownOutput(); } catch (IOException ignored) {}
-    }
-
-    private static void closeQuietly(Socket s) {
-        try { if (s != null && !s.isClosed()) s.close(); } catch (IOException ignored) {}
-    }
 }

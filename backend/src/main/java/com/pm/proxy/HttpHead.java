@@ -1,5 +1,8 @@
 package com.pm.proxy;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -8,6 +11,10 @@ import java.util.List;
 final class HttpHead {
 
     private HttpHead() {}
+
+    static final int MAX_HEADER_BYTES = 64 * 1024;
+
+    static final byte[] HEADER_END = {'\r', '\n', '\r', '\n'};
 
     /** {@code [method, target]} from the request line, defaulting to {@code ["GET", "/"]}. */
     static String[] parseRequestLine(byte[] head) {
@@ -89,7 +96,7 @@ final class HttpHead {
      *
      * <p>Also forces {@code Connection: close} on the request sent to the <em>upstream</em> so each
      * upstream exchange is self-contained (the upstream closes after its response, cleanly delimiting
-     * it). This is the loopback leg only and does not affect the client: {@link #proxyKeepAlive}
+     * it). This is the loopback leg only and does not affect the client: {@link ProxyForwarder#proxyKeepAlive}
      * keeps the client connection alive and re-parses/rewrites every request head, so the CORS and
      * host-check fix holds without the client paying a reconnect per request. WebSocket upgrades are
      * exempt so HMR/live-reload keep their long-lived connection.
@@ -151,5 +158,98 @@ final class HttpHead {
             return alias.isBlank() ? null : alias;
         }
         return null;
+    }
+
+    /** Reads bytes up to and including the blank line that ends the request head. */
+    static byte[] readHead(InputStream in) throws IOException {
+        ByteArrayOutputStream buf = new ByteArrayOutputStream(1024);
+        int matched = 0;
+        int b;
+        while ((b = in.read()) != -1) {
+            buf.write(b);
+            matched = (b == HEADER_END[matched]) ? matched + 1 : (b == '\r' ? 1 : 0);
+            if (matched == HEADER_END.length) return buf.toByteArray();
+            if (buf.size() > MAX_HEADER_BYTES) return null;
+        }
+        return buf.size() > 0 ? buf.toByteArray() : null;
+    }
+
+    /** Rewrites a response head: normalises to HTTP/1.1, drops hop-by-hop headers, sets framing. */
+    static byte[] rewriteResponseHead(byte[] head, boolean keepAlive, boolean reChunk) {
+        String text = new String(head, StandardCharsets.ISO_8859_1);
+        String[] lines = text.split("\r\n", -1);
+        java.util.List<String> out = new java.util.ArrayList<>(lines.length + 2);
+        boolean inHeaders = true;
+        boolean injected = false;
+        boolean first = true;
+        for (String line : lines) {
+            if (first) {
+                out.add(line.startsWith("HTTP/1.0") ? "HTTP/1.1" + line.substring("HTTP/1.0".length()) : line);
+                first = false;
+                continue;
+            }
+            if (inHeaders && line.isEmpty()) {
+                if (!injected) {
+                    out.add("Connection: " + (keepAlive ? "keep-alive" : "close"));
+                    if (reChunk) out.add("Transfer-Encoding: chunked");
+                    injected = true;
+                }
+                inHeaders = false;
+                out.add(line);
+                continue;
+            }
+            if (inHeaders) {
+                int colon = line.indexOf(':');
+                if (colon > 0) {
+                    String name = line.substring(0, colon).trim();
+                    if (name.equalsIgnoreCase("connection")
+                            || name.equalsIgnoreCase("keep-alive")
+                            || name.equalsIgnoreCase("proxy-connection")) continue;
+                }
+            }
+            out.add(line);
+        }
+        return String.join("\r\n", out).getBytes(StandardCharsets.ISO_8859_1);
+    }
+
+    static boolean isWebSocketUpgrade(byte[] head) {
+        String upgrade = headerValue(head, "upgrade");
+        if (upgrade != null && !upgrade.isBlank()) return true;
+        return headerHasToken(head, "connection", "upgrade");
+    }
+
+    static int parseStatusCode(byte[] head) {
+        String text = new String(head, StandardCharsets.ISO_8859_1);
+        int eol = text.indexOf("\r\n");
+        String line = eol >= 0 ? text.substring(0, eol) : text;
+        String[] parts = line.split(" ");
+        if (parts.length < 2) return 0;
+        try { return Integer.parseInt(parts[1]); } catch (NumberFormatException e) { return 0; }
+    }
+
+    static String headerValue(byte[] head, String name) {
+        String text = new String(head, StandardCharsets.ISO_8859_1);
+        for (String line : text.split("\r\n")) {
+            int colon = line.indexOf(':');
+            if (colon > 0 && line.substring(0, colon).trim().equalsIgnoreCase(name)) {
+                return line.substring(colon + 1).trim();
+            }
+        }
+        return null;
+    }
+
+    static boolean headerHasToken(byte[] head, String name, String token) {
+        String value = headerValue(head, name);
+        if (value == null) return false;
+        for (String part : value.split(",")) {
+            if (part.trim().equalsIgnoreCase(token)) return true;
+        }
+        return false;
+    }
+
+    static long headerLong(byte[] head, String name, long fallback) {
+        String value = headerValue(head, name);
+        if (value == null) return fallback;
+        try { return Long.parseLong(value.trim()); } catch (NumberFormatException e) { return fallback; }
     }
 }

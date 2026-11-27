@@ -5,9 +5,10 @@ import com.pm.build.BuildRecordService;
 import com.pm.build.BuildStatus;
 import com.pm.process.CommandCancelledException;
 import com.pm.process.CommandFailedException;
+import com.pm.process.CommandRunner;
 import com.pm.process.CommandTimeoutException;
 import com.pm.process.ProcessSupervisor;
-import com.pm.git.GitService;
+import com.pm.git.GitPushHook;
 import com.pm.process.RuntimeStateRepository;
 import com.pm.proxy.LocalProxyServer;
 import com.pm.proxy.Slugs;
@@ -43,7 +44,8 @@ public class ProjectService {
     private final ProjectCommandRepository commandRepo;
     private final RuntimeStateRepository runtimeRepo;
     private final ProcessSupervisor supervisor;
-    private final GitService gitService;
+    private final CommandRunner commandRunner;
+    private final GitPushHook pushHook;
     private final LocalProxyServer proxy;
     private final TunnelManager tunnels;
     private final BuildRecordService builds;
@@ -85,7 +87,7 @@ public class ProjectService {
         Project saved = repo.save(p);
         List<String> launchIds = reconcileLaunches(saved, req.launches);
         reconcileCommands(saved.getId(), req.commands, launchIds);
-        gitService.applyPushHook(saved);
+        pushHook.applyPushHook(saved);
         return toResponse(saved);
     }
 
@@ -103,7 +105,7 @@ public class ProjectService {
         Project saved = repo.save(p);
         List<String> launchIds = reconcileLaunches(saved, req.launches);
         reconcileCommands(saved.getId(), req.commands, launchIds);
-        gitService.applyPushHook(saved);
+        pushHook.applyPushHook(saved);
         return toResponse(saved);
     }
 
@@ -139,10 +141,10 @@ public class ProjectService {
         }
         if (cmd.getBuildForLaunchId() == null) {
             if (cmd.isScript()) {
-                supervisor.runCommandAsync(p, cmd, null);
+                commandRunner.runCommandAsync(p, cmd, null);
                 return "";
             }
-            return supervisor.runCommand(p, cmd);
+            return commandRunner.runCommand(p, cmd);
         }
         return runBuildCommand(p, cmd);
     }
@@ -150,13 +152,13 @@ public class ProjectService {
     /** Runs a command linked to a launch, recording the run (HEAD at start, outcome, exit code). */
     private String runBuildCommand(Project p, ProjectCommand cmd) {
         // Reject a duplicate run up front so it doesn't leave a bogus record behind.
-        if (supervisor.isCommandRunning(cmd.getId())) {
+        if (commandRunner.isCommandRunning(cmd.getId())) {
             throw new IllegalStateException("Command '" + cmd.getName() + "' is already running.");
         }
         if (cmd.isScript()) {
             String recordId = builds.begin(p, cmd);
             try {
-                supervisor.runCommandAsync(p, cmd, exit -> builds.finish(
+                commandRunner.runCommandAsync(p, cmd, exit -> builds.finish(
                         recordId, statusOf(exit), exit.exitCode()));
             } catch (RuntimeException e) {
                 builds.finish(recordId, BuildStatus.FAILED, null);
@@ -166,7 +168,7 @@ public class ProjectService {
         }
         String recordId = builds.begin(p, cmd);
         try {
-            String output = supervisor.runCommand(p, cmd);
+            String output = commandRunner.runCommand(p, cmd);
             builds.finish(recordId, BuildStatus.SUCCESS, 0);
             return output;
         } catch (CommandFailedException e) {
@@ -184,7 +186,7 @@ public class ProjectService {
         }
     }
 
-    private static BuildStatus statusOf(ProcessSupervisor.CommandExit exit) {
+    private static BuildStatus statusOf(CommandRunner.CommandExit exit) {
         if (exit.cancelled()) return BuildStatus.CANCELLED;
         if (exit.timedOut()) return BuildStatus.TIMED_OUT;
         return exit.exitCode() == 0 ? BuildStatus.SUCCESS : BuildStatus.FAILED;
@@ -195,7 +197,7 @@ public class ProjectService {
         commandRepo.findById(commandId)
                 .filter(c -> c.getProjectId().equals(projectId))
                 .orElseThrow(() -> new NotFoundException("Command not found: " + commandId));
-        return supervisor.stopCommand(commandId);
+        return commandRunner.stopCommand(commandId);
     }
 
     @Transactional
@@ -204,7 +206,7 @@ public class ProjectService {
         p.setPushEnabled(enabled);
         p.setUpdatedAt(Instant.now());
         Project saved = repo.save(p);
-        gitService.applyPushHook(saved);
+        pushHook.applyPushHook(saved);
         return toResponse(saved);
     }
 
@@ -382,7 +384,7 @@ public class ProjectService {
 
     private ProjectResponse toResponse(Project p, List<Launch> launchEntities, List<ProjectCommand> commandEntities) {
         Map<String, BuildFreshnessDto> freshness = builds.freshness(
-                p, launchEntities, commandEntities, supervisor::isCommandRunning);
+                p, launchEntities, commandEntities, commandRunner::isCommandRunning);
         List<LaunchResponse> launches = launchEntities.stream()
                 .map(l -> {
                     LaunchResponse r = toLaunchResponse(l);
@@ -391,7 +393,7 @@ public class ProjectService {
                 })
                 .toList();
         List<ProjectCommandResponse> commands = commandEntities.stream()
-                .map(c -> ProjectCommandResponse.from(c, supervisor.commandRunState(c.getId()).orElse(null)))
+                .map(c -> ProjectCommandResponse.from(c, commandRunner.commandRunState(c.getId()).orElse(null)))
                 .toList();
         return ProjectResponse.from(p, launches, commands);
     }

@@ -1,6 +1,6 @@
 package com.pm.project.dto;
 
-import com.pm.process.ProcessSupervisor.CommandRunState;
+import com.pm.process.CommandRunner.CommandRunState;
 import com.pm.project.ProjectCommand;
 
 import java.time.Instant;

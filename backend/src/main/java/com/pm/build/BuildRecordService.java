@@ -1,6 +1,6 @@
 package com.pm.build;
 
-import com.pm.git.GitService;
+import com.pm.git.GitHeadReader;
 import com.pm.git.HeadInfo;
 import com.pm.project.Launch;
 import com.pm.project.Project;
@@ -40,12 +40,12 @@ public class BuildRecordService {
     private static final Duration STALE_RUNNING_GRACE = Duration.ofSeconds(15);
 
     private final BuildRecordRepository repo;
-    private final GitService gitService;
+    private final GitHeadReader heads;
     private final PlatformTransactionManager txManager;
 
     /** Inserts a RUNNING record stamped with the current HEAD and returns its id. */
     public String begin(Project project, ProjectCommand command) {
-        Optional<HeadInfo> head = gitService.readHead(project);
+        Optional<HeadInfo> head = heads.readHead(project);
         BuildRecord r = BuildRecord.builder()
                 .id(UUID.randomUUID().toString())
                 .projectId(project.getId())
@@ -135,7 +135,7 @@ public class BuildRecordService {
                 .filter(c -> c.getBuildForLaunchId() != null)
                 .toList();
         if (buildCommands.isEmpty()) return Map.of();
-        Optional<HeadInfo> head = gitService.readHead(project);
+        Optional<HeadInfo> head = heads.readHead(project);
         if (head.isEmpty()) return Map.of();
 
         Map<String, BuildFreshnessDto> result = new HashMap<>();
@@ -189,7 +189,7 @@ public class BuildRecordService {
             for (BuildRecord r : lastSuccesses) {
                 if (r.getCommitSha().equals(head.sha())) continue;
                 stale = true;
-                int behind = gitService.countCommitsBetween(project, r.getCommitSha(), head.sha());
+                int behind = heads.countCommitsBetween(project, r.getCommitSha(), head.sha());
                 if (behind < 0) diverged = true;
                 else maxBehind = Math.max(maxBehind, behind);
             }
