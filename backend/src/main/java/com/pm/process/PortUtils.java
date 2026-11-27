@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 @Slf4j
 public final class PortUtils {
@@ -63,26 +64,36 @@ public final class PortUtils {
     private static volatile long snapshotCacheTs = 0L;
     private static final long SNAPSHOT_TTL_MS = 3_000;
     private static final Object snapshotLock = new Object();
+    private static final AtomicBoolean refreshing = new AtomicBoolean();
 
     /**
-     * Returns a snapshot of all currently-listening TCP ports grouped by OwningProcess.
-     * One PowerShell invocation per {@value #SNAPSHOT_TTL_MS}ms; subsequent calls within
-     * the TTL return the cached map.
+     * Returns a snapshot of all currently-listening TCP ports grouped by OwningProcess. Only the very
+     * first call waits for PowerShell; afterwards an expired snapshot is still returned immediately
+     * while a single background refresh runs, so a poll never blocks on the ~1s PowerShell call.
      */
     public static Map<Long, List<Integer>> snapshotListeningByPid() {
-        long now = System.currentTimeMillis();
-        if (now - snapshotCacheTs < SNAPSHOT_TTL_MS) {
+        if (snapshotCacheTs == 0L) {
+            synchronized (snapshotLock) {
+                if (snapshotCacheTs == 0L) {
+                    snapshotCache = querySnapshot();
+                    snapshotCacheTs = System.currentTimeMillis();
+                }
+            }
             return snapshotCache;
         }
-        synchronized (snapshotLock) {
-            if (now - snapshotCacheTs < SNAPSHOT_TTL_MS) {
-                return snapshotCache;
-            }
-            Map<Long, List<Integer>> fresh = querySnapshot();
-            snapshotCache = fresh;
-            snapshotCacheTs = System.currentTimeMillis();
-            return fresh;
+        if (System.currentTimeMillis() - snapshotCacheTs >= SNAPSHOT_TTL_MS && refreshing.compareAndSet(false, true)) {
+            Thread t = new Thread(() -> {
+                try {
+                    snapshotCache = querySnapshot();
+                    snapshotCacheTs = System.currentTimeMillis();
+                } finally {
+                    refreshing.set(false);
+                }
+            }, "pm-port-snapshot");
+            t.setDaemon(true);
+            t.start();
         }
+        return snapshotCache;
     }
 
     private static Map<Long, List<Integer>> querySnapshot() {

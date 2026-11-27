@@ -48,11 +48,21 @@ public class ProjectService {
     private final TunnelManager tunnels;
     private final BuildRecordService builds;
 
-    // No @Transactional: enriching each launch spawns PowerShell (port detection),
-    // which must not run while a DB connection is held (it would exhaust the pool on
-    // slow machines). Each repo read below runs in its own short auto-commit tx.
+    /**
+     * One read-only transaction with launches and commands bulk-loaded, instead of ~10 short
+     * transactions per project on every 3s poll. Safe to hold the connection now: port detection
+     * serves a cached snapshot and never blocks on PowerShell (except the very first call).
+     */
+    @Transactional(readOnly = true)
     public List<ProjectResponse> list() {
-        return repo.findAllByOrderBySortOrderAsc().stream().map(this::toResponse).toList();
+        Map<String, List<Launch>> launches = launchRepo.findAllByOrderBySortOrderAsc().stream()
+                .collect(Collectors.groupingBy(Launch::getProjectId));
+        Map<String, List<ProjectCommand>> commands = commandRepo.findAllByOrderBySortOrderAsc().stream()
+                .collect(Collectors.groupingBy(ProjectCommand::getProjectId));
+        return repo.findAllByOrderBySortOrderAsc().stream()
+                .map(p -> toResponse(p, launches.getOrDefault(p.getId(), List.of()),
+                        commands.getOrDefault(p.getId(), List.of())))
+                .toList();
     }
 
     public ProjectResponse get(String id) {
@@ -366,8 +376,11 @@ public class ProjectService {
     }
 
     private ProjectResponse toResponse(Project p) {
-        List<Launch> launchEntities = launchRepo.findByProjectIdOrderBySortOrderAsc(p.getId());
-        List<ProjectCommand> commandEntities = commandRepo.findByProjectIdOrderBySortOrderAsc(p.getId());
+        return toResponse(p, launchRepo.findByProjectIdOrderBySortOrderAsc(p.getId()),
+                commandRepo.findByProjectIdOrderBySortOrderAsc(p.getId()));
+    }
+
+    private ProjectResponse toResponse(Project p, List<Launch> launchEntities, List<ProjectCommand> commandEntities) {
         Map<String, BuildFreshnessDto> freshness = builds.freshness(
                 p, launchEntities, commandEntities, supervisor::isCommandRunning);
         List<LaunchResponse> launches = launchEntities.stream()

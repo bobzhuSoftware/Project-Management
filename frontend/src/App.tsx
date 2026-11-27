@@ -97,8 +97,11 @@ export function App() {
 
   useEffect(() => {
     refresh()
-    const t = setInterval(refresh, 3000)
-    return () => clearInterval(t)
+    // Poll only while the tab is visible; catch up immediately when it becomes visible again.
+    const t = setInterval(() => { if (!document.hidden) refresh() }, 3000)
+    const onVisible = () => { if (!document.hidden) refresh() }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', onVisible) }
   }, [refresh])
 
   // Fetch git status once whenever the set of projects changes (initial load,

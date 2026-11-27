@@ -6,5 +6,7 @@ import java.util.List;
 
 public interface ProjectCommandRepository extends JpaRepository<ProjectCommand, String> {
     List<ProjectCommand> findByProjectIdOrderBySortOrderAsc(String projectId);
+
+    List<ProjectCommand> findAllByOrderBySortOrderAsc();
     void deleteByProjectId(String projectId);
 }

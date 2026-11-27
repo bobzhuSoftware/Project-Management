@@ -69,13 +69,66 @@ public class GitService {
     private static final int COMMIT_COUNT_CACHE_MAX = 500;
     private final Map<String, Integer> commitCountCache = new ConcurrentHashMap<>();
 
+    private record CachedHead(String fingerprint, Optional<HeadInfo> head) {}
+
+    /** readHead results per git directory, reused while the HEAD fingerprint is unchanged. */
+    private final Map<Path, CachedHead> headCache = new ConcurrentHashMap<>();
+
     /**
-     * Reads the current HEAD straight from the repository (no process spawn, no status cache).
-     * Returns empty for a non-git directory or a repository without commits.
+     * The current HEAD of the project's repository; empty for a non-git directory or a repository
+     * without commits. Served from a cache while the repository's HEAD fingerprint is unchanged, so
+     * polling the project list doesn't open every repository each time.
      */
     public Optional<HeadInfo> readHead(Project p) {
         File root = new File(p.getRootDirectory());
         if (!root.isDirectory()) return Optional.empty();
+        Path gitDir = findGitDir(root.toPath());
+        String fingerprint = gitDir != null ? headFingerprint(gitDir) : null;
+        if (fingerprint != null) {
+            CachedHead cached = headCache.get(gitDir);
+            if (cached != null && cached.fingerprint().equals(fingerprint)) return cached.head();
+        }
+        Optional<HeadInfo> head = readHeadUncached(p, root);
+        if (fingerprint != null) headCache.put(gitDir, new CachedHead(fingerprint, head));
+        return head;
+    }
+
+    /** The nearest {@code .git} directory at or above {@code dir}; null for worktrees/submodules ({@code .git} file) or no repo. */
+    private static Path findGitDir(Path dir) {
+        for (Path d = dir.toAbsolutePath(); d != null; d = d.getParent()) {
+            Path git = d.resolve(Constants.DOT_GIT);
+            if (Files.isDirectory(git)) return git;
+            if (Files.exists(git)) return null;
+        }
+        return null;
+    }
+
+    /**
+     * Changes whenever HEAD moves: HEAD's own text (branch or detached sha), plus the loose ref it
+     * points to (whose content is the sha) or, once refs are packed, packed-refs' mtime.
+     * Null when it can't be determined, which disables caching for that call.
+     */
+    static String headFingerprint(Path gitDir) {
+        try {
+            String head = Files.readString(gitDir.resolve(Constants.HEAD)).trim();
+            StringBuilder fp = new StringBuilder(head);
+            if (head.startsWith("ref: ")) {
+                Path loose = gitDir.resolve(head.substring(5).trim());
+                if (Files.isRegularFile(loose)) {
+                    fp.append('|').append(Files.readString(loose).trim());
+                }
+            }
+            Path packed = gitDir.resolve(Constants.PACKED_REFS);
+            if (Files.exists(packed)) {
+                fp.append('|').append(Files.getLastModifiedTime(packed).toMillis()).append(':').append(Files.size(packed));
+            }
+            return fp.toString();
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    private Optional<HeadInfo> readHeadUncached(Project p, File root) {
         try (Repository repo = new FileRepositoryBuilder().findGitDir(root).readEnvironment().build()) {
             ObjectId head = repo.resolve(Constants.HEAD);
             if (head == null) return Optional.empty();

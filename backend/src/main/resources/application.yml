@@ -24,6 +24,8 @@ spring:
     open-in-view: false
     properties:
       hibernate.format_sql: false
+      # Load eager element collections (launch ports, runtime ports) in batches, not one query per row.
+      hibernate.default_batch_fetch_size: 50
   # Dev-only settings (DevTools restart, H2 console, DEBUG logging) live in application-dev.yml,
   # activated by start-dev.ps1. Tray mode runs without a profile.
 
