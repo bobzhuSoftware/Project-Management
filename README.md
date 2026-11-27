@@ -4,8 +4,8 @@ Local dashboard to register and operate the many side projects under `C:\Users\B
 
 ## Stack
 
-- Backend: Spring Boot 3.2.5, Java 17, JPA, H2 (file mode), Lombok
-- Frontend: Vite + React 18 + TypeScript + axios
+- Backend: Spring Boot 3.5, Java 17, JPA, H2 (file mode), Flyway, Lombok
+- Frontend: Vite 8 + React 19 + TypeScript + axios
 - Process control: `ProcessBuilder` + `ProcessHandle.descendants()` + PowerShell port-kill fallback
 - Persistence: H2 file `./data/pm.mv.db`
 - Logs:
