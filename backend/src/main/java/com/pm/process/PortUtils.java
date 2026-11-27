@@ -14,6 +14,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 
 @Slf4j
@@ -31,14 +32,6 @@ public final class PortUtils {
         }
     }
 
-    public static boolean anyListening(List<Integer> ports) {
-        if (ports == null) return false;
-        for (Integer p : ports) {
-            if (p != null && isListening(p)) return true;
-        }
-        return false;
-    }
-
     /** Kill any process listening on each of the given ports via PowerShell. Best-effort. */
     public static void killByPorts(List<Integer> ports) {
         if (ports == null || ports.isEmpty()) return;
@@ -51,60 +44,7 @@ public final class PortUtils {
                 "    try{ Stop-Process -Id $_ -Force -ErrorAction Stop; Write-Host \"killed $_ on $p\" }" +
                 "    catch{ Write-Host \"failed $_ on ${p}: $($_.Exception.Message)\" } } }" +
                 "}";
-        try {
-            ProcessBuilder pb = new ProcessBuilder(
-                    "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script);
-            pb.redirectErrorStream(true);
-            Process p = pb.start();
-            drainSilently(p);
-            p.waitFor(15, TimeUnit.SECONDS);
-        } catch (IOException | InterruptedException e) {
-            log.warn("killByPorts failed: {}", e.getMessage());
-            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
-        }
-    }
-
-    /** Returns PIDs listening on a single port (best-effort). */
-    public static List<Long> listeningPids(int port) {
-        List<Long> result = new ArrayList<>();
-        String script = "Get-NetTCPConnection -LocalPort " + port +
-                " -State Listen -ErrorAction SilentlyContinue | " +
-                "Select-Object -ExpandProperty OwningProcess -Unique";
-        Process p = null;
-        try {
-            ProcessBuilder pb = new ProcessBuilder(
-                    "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script);
-            pb.redirectErrorStream(true);
-            p = pb.start();
-            List<String> lines = readLinesAsync(p);
-            if (!p.waitFor(5, TimeUnit.SECONDS)) {
-                p.destroyForcibly();
-                log.warn("listeningPids({}) timed out; killed powershell", port);
-                return Collections.emptyList();
-            }
-            for (String line : lines) {
-                line = line.trim();
-                if (!line.isEmpty()) {
-                    try { result.add(Long.parseLong(line)); } catch (NumberFormatException ignored) {}
-                }
-            }
-        } catch (IOException | InterruptedException e) {
-            if (p != null) p.destroyForcibly();
-            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
-            return Collections.emptyList();
-        }
-        return result;
-    }
-
-    private static void drainSilently(Process p) {
-        Thread t = new Thread(() -> {
-            try (BufferedReader r = new BufferedReader(
-                    new InputStreamReader(p.getInputStream(), Charset.forName("GBK")))) {
-                while (r.readLine() != null) { /* drain */ }
-            } catch (IOException ignored) {}
-        }, "port-kill-drain");
-        t.setDaemon(true);
-        t.start();
+        runPowerShell(script, 15).ifPresent(lines -> lines.forEach(l -> log.debug("killByPorts: {}", l)));
     }
 
     /** Returns the set of listening TCP ports whose OwningProcess is in the given PID set. */
@@ -151,55 +91,64 @@ public final class PortUtils {
         String script =
                 "Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | " +
                 "ForEach-Object { '{0} {1}' -f $_.OwningProcess, $_.LocalPort }";
+        return runPowerShell(script, 5).map(PortUtils::parsePidPortLines).orElse(Collections.emptyMap());
+    }
+
+    /** Parses {@code "<pid> <port>"} lines into pid -> ports, skipping anything malformed. */
+    static Map<Long, List<Integer>> parsePidPortLines(List<String> lines) {
         Map<Long, List<Integer>> result = new HashMap<>();
-        Process p = null;
-        try {
-            ProcessBuilder pb = new ProcessBuilder(
-                    "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script);
-            pb.redirectErrorStream(true);
-            p = pb.start();
-            List<String> lines = readLinesAsync(p);
-            if (!p.waitFor(5, TimeUnit.SECONDS)) {
-                p.destroyForcibly();
-                log.warn("snapshotListeningByPid timed out; killed powershell");
-                return Collections.emptyMap();
-            }
-            for (String line : lines) {
-                line = line.trim();
-                if (line.isEmpty()) continue;
-                int sp = line.indexOf(' ');
-                if (sp <= 0) continue;
-                try {
-                    long pid = Long.parseLong(line.substring(0, sp));
-                    int port = Integer.parseInt(line.substring(sp + 1).trim());
-                    result.computeIfAbsent(pid, k -> new ArrayList<>()).add(port);
-                } catch (NumberFormatException ignored) {}
-            }
-        } catch (IOException | InterruptedException e) {
-            if (p != null) p.destroyForcibly();
-            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
-            log.warn("snapshotListeningByPid failed: {}", e.getMessage());
-            return Collections.emptyMap();
+        for (String raw : lines) {
+            String line = raw.trim();
+            int sp = line.indexOf(' ');
+            if (sp <= 0) continue;
+            try {
+                long pid = Long.parseLong(line.substring(0, sp));
+                int port = Integer.parseInt(line.substring(sp + 1).trim());
+                result.computeIfAbsent(pid, k -> new ArrayList<>()).add(port);
+            } catch (NumberFormatException ignored) {}
         }
         return result;
     }
 
     /**
-     * Drains a process's stdout on a daemon thread so a hung child cannot block the
-     * caller past its waitFor timeout. Returns a live list that the reader appends to;
-     * only read it after the process has finished (waitFor returned true).
+     * Runs a PowerShell script and returns its output lines, or empty if it could not start or
+     * did not finish within {@code timeoutSeconds} (it is killed then). Output is read on a daemon
+     * thread so a hung child can't block the caller past the timeout.
      */
-    private static List<String> readLinesAsync(Process p) {
-        List<String> lines = Collections.synchronizedList(new ArrayList<>());
+    static Optional<List<String>> runPowerShell(String script, long timeoutSeconds) {
+        Process p = null;
+        try {
+            p = new ProcessBuilder("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script)
+                    .redirectErrorStream(true)
+                    .start();
+            List<String> lines = Collections.synchronizedList(new ArrayList<>());
+            Thread reader = startReader(p, lines);
+            if (!p.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
+                p.destroyForcibly();
+                log.warn("PowerShell timed out after {}s; killed it", timeoutSeconds);
+                return Optional.empty();
+            }
+            reader.join(1_000); // let the reader consume output still buffered after exit
+            return Optional.of(List.copyOf(lines));
+        } catch (IOException | InterruptedException e) {
+            if (p != null) p.destroyForcibly();
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+            log.warn("PowerShell failed: {}", e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    /** Drains a process's stdout into {@code sink} on a daemon thread. */
+    private static Thread startReader(Process p, List<String> sink) {
         Thread reader = new Thread(() -> {
             try (BufferedReader r = new BufferedReader(
                     new InputStreamReader(p.getInputStream(), Charset.forName("GBK")))) {
                 String line;
-                while ((line = r.readLine()) != null) lines.add(line);
+                while ((line = r.readLine()) != null) sink.add(line);
             } catch (IOException ignored) {}
         }, "pm-ps-read");
         reader.setDaemon(true);
         reader.start();
-        return lines;
+        return reader;
     }
 }

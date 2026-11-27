@@ -5,8 +5,6 @@ import com.pm.project.Project;
 import com.pm.project.ProjectCommand;
 import com.pm.project.ProjectRepository;
 import com.pm.project.ProjectStatus;
-import com.pm.settings.AppSettings;
-import com.pm.settings.AppSettingsRepository;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
@@ -49,11 +47,9 @@ public class ProcessSupervisor {
         }
     }
 
-    private static final File NULL_DEVICE = new File("NUL");
-
     private final RuntimeStateRepository runtimeRepo;
     private final ProjectRepository projectRepo;
-    private final AppSettingsRepository settingsRepo;
+    private final ShellCommandFactory shell;
     private final ConcurrentHashMap<String, ManagedProcess> live = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, SyncRun> syncRuns = new ConcurrentHashMap<>();
     /**
@@ -81,10 +77,10 @@ public class ProcessSupervisor {
     private boolean killChildrenOnShutdown;
 
     public ProcessSupervisor(RuntimeStateRepository runtimeRepo, ProjectRepository projectRepo,
-                              AppSettingsRepository settingsRepo) {
+                              ShellCommandFactory shell) {
         this.runtimeRepo = runtimeRepo;
         this.projectRepo = projectRepo;
-        this.settingsRepo = settingsRepo;
+        this.shell = shell;
     }
 
     @PostConstruct
@@ -162,17 +158,7 @@ public class ProcessSupervisor {
             throw new IllegalArgumentException("Root directory does not exist: " + project.getRootDirectory());
         }
 
-        ProcessBuilder pb = new ProcessBuilder(
-                "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
-                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; " +
-                "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; " +
-                "$OutputEncoding = [System.Text.Encoding]::UTF8; " +
-                "& cmd.exe /c '" + escapeForPowerShell(launch.getStartCommand()) + "'");
-        pb.directory(workDir);
-        pb.redirectErrorStream(true);
-        applyUtf8AndNoColorEnv(pb);
-        applyConfiguredJavaHome(pb);
-        applyConfiguredNodeHome(pb);
+        ProcessBuilder pb = shell.forLaunch(launch.getStartCommand(), workDir);
 
         Process p;
         try {
@@ -258,15 +244,8 @@ public class ProcessSupervisor {
         // 1) Run user-provided stop command if any.
         if (launch.getStopCommand() != null && !launch.getStopCommand().isBlank()) {
             try {
-                ProcessBuilder pb = new ProcessBuilder(
-                        "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
-                        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; " +
-                        "& cmd.exe /c '" + escapeForPowerShell(launch.getStopCommand()) + "'");
-                pb.directory(new File(project.getRootDirectory()));
-                pb.redirectErrorStream(true);
-                applyUtf8AndNoColorEnv(pb);
-                applyConfiguredJavaHome(pb);
-                applyConfiguredNodeHome(pb);
+                ProcessBuilder pb = shell.forCommand(launch.getStopCommand(), new File(project.getRootDirectory()));
+                pb.redirectOutput(ProcessBuilder.Redirect.DISCARD);
                 Process p = pb.start();
                 p.waitFor(20, TimeUnit.SECONDS);
                 if (p.isAlive()) p.destroyForcibly();
@@ -323,7 +302,7 @@ public class ProcessSupervisor {
                 ? command.getTimeoutSeconds()
                 : 120;
 
-        ProcessBuilder pb = commandProcessBuilder(command, workDir);
+        ProcessBuilder pb = shell.forCommand(command.getCommand(), workDir);
 
         SyncRun run = null;
         try {
@@ -395,7 +374,7 @@ public class ProcessSupervisor {
             throw new IllegalArgumentException("Root directory does not exist: " + project.getRootDirectory());
         }
 
-        ProcessBuilder pb = commandProcessBuilder(command, workDir);
+        ProcessBuilder pb = shell.forCommand(command.getCommand(), workDir);
 
         Process p;
         try {
@@ -484,27 +463,6 @@ public class ProcessSupervisor {
             return Optional.of(new CommandRunState(run.startedAt, null));
         }
         return Optional.empty();
-    }
-
-    /**
-     * Builds the PowerShell wrapper for a maintenance command. stdin is bound to NUL so a command
-     * that prompts for input (pause, y/n, login) sees EOF instead of waiting forever. This is not
-     * applied to launches: some dev servers (e.g. Vite) shut down when stdin closes.
-     */
-    private ProcessBuilder commandProcessBuilder(ProjectCommand command, File workDir) {
-        ProcessBuilder pb = new ProcessBuilder(
-                "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
-                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; " +
-                "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; " +
-                "$OutputEncoding = [System.Text.Encoding]::UTF8; " +
-                "& cmd.exe /c '" + escapeForPowerShell(command.getCommand()) + "'; exit $LASTEXITCODE");
-        pb.directory(workDir);
-        pb.redirectErrorStream(true);
-        pb.redirectInput(ProcessBuilder.Redirect.from(NULL_DEVICE));
-        applyUtf8AndNoColorEnv(pb);
-        applyConfiguredJavaHome(pb);
-        applyConfiguredNodeHome(pb);
-        return pb;
     }
 
     /**
@@ -604,62 +562,6 @@ public class ProcessSupervisor {
         portCache.put(launchId, filtered);
         portCacheTs.put(launchId, new long[]{now});
         return filtered;
-    }
-
-    /** Injects JAVA_HOME and prepends its bin/ to PATH when the user has configured one. */
-    private void applyConfiguredJavaHome(ProcessBuilder pb) {
-        settingsRepo.findById(1)
-                .map(AppSettings::getJavaHome)
-                .filter(jh -> jh != null && !jh.isBlank())
-                .ifPresent(javaHome -> {
-                    var env = pb.environment();
-                    env.put("JAVA_HOME", javaHome);
-                    String current = env.getOrDefault("PATH", env.getOrDefault("Path", ""));
-                    env.put("PATH", javaHome + "\\bin;" + current);
-                });
-    }
-
-    /**
-     * Injects NODE_HOME and prepends it to PATH when the user has configured one.
-     * On Windows, node.exe lives directly in the install root (no bin/ subdirectory).
-     */
-    private void applyConfiguredNodeHome(ProcessBuilder pb) {
-        settingsRepo.findById(1)
-                .map(AppSettings::getNodeHome)
-                .filter(nh -> nh != null && !nh.isBlank())
-                .ifPresent(nodeHome -> {
-                    var env = pb.environment();
-                    env.put("NODE_HOME", nodeHome);
-                    String current = env.getOrDefault("PATH", env.getOrDefault("Path", ""));
-                    env.put("PATH", nodeHome + ";" + current);
-                });
-    }
-
-    private static void applyUtf8AndNoColorEnv(ProcessBuilder pb) {
-        var env = pb.environment();
-        // Encourage child processes to emit UTF-8 instead of the system code page.
-        env.put("PYTHONIOENCODING", "utf-8");
-        env.put("PYTHONUTF8", "1");
-        // NOTE: We deliberately do NOT set JAVA_TOOL_OPTIONS here. Any JVM started
-        // with it set prints "Picked up JAVA_TOOL_OPTIONS: ..." to stderr, and user
-        // launch scripts that pipe with `2>&1` under `$ErrorActionPreference='Stop'`
-        // treat that line as a terminating NativeCommandError and abort. UTF-8 log
-        // display is already covered by the PowerShell console-encoding wrapper and
-        // ManagedProcess.decodeSmart (UTF-8 with GBK fallback).
-        // Disable ANSI colors at the source so the log pane stays clean.
-        env.put("NO_COLOR", "1");
-        env.put("FORCE_COLOR", "0");
-        env.put("TERM", "dumb");
-        env.put("CLICOLOR", "0");
-        env.put("CLICOLOR_FORCE", "0");
-        // Node.js / npm: disable color.
-        env.put("NODE_NO_WARNINGS", "1");
-    }
-
-    /** Escape single quotes for embedding a command inside a PowerShell single-quoted string. */
-    private static String escapeForPowerShell(String cmd) {
-        // In PowerShell single-quoted strings, the only escape is '' for a literal '.
-        return cmd.replace("'", "''");
     }
 
     /**
