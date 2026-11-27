@@ -28,10 +28,15 @@ class GitOutputParsingTest {
                 \tfrontend/src/App.tsx
                 \tbackend/pom.xml
                 Please commit your changes or stash them before you merge.
+                error: The following untracked working tree files would be overwritten by merge:
+                \tdocs/new.md
+                Please move or remove them before you merge.
                 Aborting
                 """;
 
-        assertThat(GitService.parseOverwrittenFiles(out)).containsExactly("frontend/src/App.tsx", "backend/pom.xml");
-        assertThat(GitService.parseOverwrittenFiles("fatal: something else")).isEmpty();
+        GitService.BlockingFiles blocked = GitService.parseBlockingFiles(out);
+        assertThat(blocked.modified()).containsExactly("frontend/src/App.tsx", "backend/pom.xml");
+        assertThat(blocked.untracked()).containsExactly("docs/new.md");
+        assertThat(GitService.parseBlockingFiles("fatal: something else").isEmpty()).isTrue();
     }
 }

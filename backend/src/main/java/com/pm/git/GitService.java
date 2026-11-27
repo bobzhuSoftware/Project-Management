@@ -8,6 +8,9 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -154,10 +157,18 @@ public class GitService {
             try {
                 runGit(root, steps, "merge", "--ff-only", "@{u}");
             } catch (GitCommandException mergeErr) {
-                if (!force || !discardBlockingFiles(root, steps, mergeErr)) {
-                    throw mergeErr;
+                if (!force) throw mergeErr;
+                // Git may report tracked and untracked blockers on separate attempts, so retry a few times.
+                GitCommandException err = mergeErr;
+                for (int attempt = 0; ; attempt++) {
+                    if (attempt == 3 || !discardBlockingFiles(root, steps, err)) throw err;
+                    try {
+                        runGit(root, steps, "merge", "--ff-only", "@{u}");
+                        break;
+                    } catch (GitCommandException again) {
+                        err = again;
+                    }
                 }
-                runGit(root, steps, "merge", "--ff-only", "@{u}");
             }
 
             GitStatusDto post = statuses.computeStatus(p, false);
@@ -172,18 +183,20 @@ public class GitService {
                 reason = GitSyncResultDto.Reason.DIVERGED;
                 msg = "Local and remote branches have diverged \u2014 fast-forward pull not possible. "
                         + "Commit or stash your local commits and merge/rebase manually.";
-            } else if (e.fullOutput != null && e.fullOutput.contains("would be overwritten by merge")) {
+            } else if (e.fullOutput != null && e.fullOutput.contains(OVERWRITE_MARKER)) {
                 reason = GitSyncResultDto.Reason.OVERWRITE_BLOCKED;
-                List<String> blocked = parseOverwrittenFiles(e.fullOutput);
+                BlockingFiles blocked = parseBlockingFiles(e.fullOutput);
                 if (!blocked.isEmpty()) {
                     StringBuilder sb = new StringBuilder(
-                            "Pull blocked \u2014 your uncommitted local changes to these file(s) "
-                                    + "would be overwritten:\n");
-                    for (String f : blocked) {
-                        sb.append("  \u2022 ").append(f).append('\n');
+                            "Pull blocked \u2014 these local file(s) would be overwritten by the pull:\n");
+                    for (String f : blocked.modified()) {
+                        sb.append("  \u2022 ").append(f).append(" (uncommitted changes)\n");
                     }
-                    sb.append("\nCommit, stash, or discard these changes, then pull again \u2014 "
-                            + "or use Force pull to overwrite them with the remote version.");
+                    for (String f : blocked.untracked()) {
+                        sb.append("  \u2022 ").append(f).append(" (untracked file)\n");
+                    }
+                    sb.append("\nCommit, stash, or remove them, then pull again \u2014 "
+                            + "or use Force pull to replace them with the remote version.");
                     msg = sb.toString();
                 }
             }
@@ -191,51 +204,74 @@ public class GitService {
         }
     }
 
+    private static final String OVERWRITE_MARKER = "would be overwritten by merge";
+
+    /** Files git says block a merge: tracked files with local changes, and untracked files. */
+    record BlockingFiles(List<String> modified, List<String> untracked) {
+        boolean isEmpty() {
+            return modified.isEmpty() && untracked.isEmpty();
+        }
+    }
+
     /**
-     * If {@code mergeErr} is the "local changes would be overwritten" failure,
-     * discards the exact blocking files (restores them to HEAD so the merge can
-     * fast-forward) and returns {@code true}. Returns {@code false} for any
-     * other failure so the caller can rethrow it unchanged.
+     * If {@code mergeErr} is a "would be overwritten by merge" failure, discards exactly the blocking
+     * files so the merge can fast-forward: tracked files are restored to HEAD, untracked files are
+     * deleted. Returns {@code false} for any other failure so the caller can rethrow it unchanged.
      */
     private boolean discardBlockingFiles(File root, List<String> steps, GitCommandException mergeErr)
             throws GitCommandException {
-        if (mergeErr.fullOutput == null || !mergeErr.fullOutput.contains("would be overwritten by merge")) {
+        if (mergeErr.fullOutput == null || !mergeErr.fullOutput.contains(OVERWRITE_MARKER)) {
             return false;
         }
-        List<String> blocked = parseOverwrittenFiles(mergeErr.fullOutput);
+        BlockingFiles blocked = parseBlockingFiles(mergeErr.fullOutput);
         if (blocked.isEmpty()) {
             return false;
         }
-        List<String> args = new ArrayList<>(List.of("checkout", "HEAD", "--"));
-        args.addAll(blocked);
-        runGit(root, steps, args.toArray(new String[0]));
+        // git reports paths relative to the repository root, which may be above the project root.
+        File top = new File(runGitCapture(root, "rev-parse", "--show-toplevel").trim());
+        if (!blocked.modified().isEmpty()) {
+            List<String> args = new ArrayList<>(List.of("checkout", "HEAD", "--"));
+            args.addAll(blocked.modified());
+            runGit(top, steps, args.toArray(new String[0]));
+        }
+        Path topPath = top.toPath().toAbsolutePath().normalize();
+        for (String rel : blocked.untracked()) {
+            Path file = topPath.resolve(rel).normalize();
+            if (!file.startsWith(topPath)) {
+                throw new GitCommandException("Refusing to delete a path outside the repository: " + rel, "");
+            }
+            try {
+                Files.deleteIfExists(file);
+                steps.add("Removed untracked file " + rel);
+            } catch (IOException e) {
+                throw new GitCommandException("Could not remove untracked file " + rel + ": " + e.getMessage(), "");
+            }
+        }
         return true;
     }
 
     /**
-     * Extracts the exact file list git reports in its "Your local changes to the
-     * following files would be overwritten by merge:" error. Only the lines
-     * between that header and git's trailer ("Please commit..." / "Aborting")
-     * are the blocking files; everything else is ignored.
+     * Extracts the file lists from git's "Your local changes to the following files would be
+     * overwritten by merge:" and "The following untracked working tree files would be overwritten
+     * by merge:" errors. A list runs from its header to git's trailer ("Please ...", "Aborting") or a
+     * blank line; everything else is ignored.
      */
-    static List<String> parseOverwrittenFiles(String output) {
-        List<String> files = new ArrayList<>();
-        boolean collecting = false;
+    static BlockingFiles parseBlockingFiles(String output) {
+        List<String> modified = new ArrayList<>();
+        List<String> untracked = new ArrayList<>();
+        List<String> current = null;
         for (String raw : output.split("\\R")) {
             String line = raw.strip();
-            if (line.endsWith("would be overwritten by merge:")) {
-                collecting = true;
-                continue;
+            if (line.endsWith(OVERWRITE_MARKER + ":")) {
+                current = line.contains("untracked") ? untracked : modified;
+            } else if (line.isEmpty() || line.startsWith("Please ") || line.startsWith("Aborting")
+                    || line.startsWith("error:") || line.startsWith("fatal:")) {
+                current = null;
+            } else if (current != null) {
+                current.add(line);
             }
-            if (!collecting) {
-                continue;
-            }
-            if (line.isEmpty() || line.startsWith("Please commit") || line.startsWith("Aborting")) {
-                break;
-            }
-            files.add(line);
         }
-        return files;
+        return new BlockingFiles(modified, untracked);
     }
 
     private String sanitizeMessage(String raw) {
