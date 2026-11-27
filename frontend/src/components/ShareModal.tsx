@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import QRCode from 'qrcode'
+import { extractError } from '../api'
 import type { LaunchDto } from '../types'
 
 interface Props {
@@ -66,14 +67,14 @@ export function ShareModal({ launch, onCreate, onStop, onClose }: Props) {
   const create = async () => {
     setBusy(true); setError(null)
     try { await onCreate(ttl) }
-    catch (e: any) { setError(e?.response?.data?.error ?? e?.response?.data?.message ?? e?.message ?? 'Failed to create link') }
+    catch (e) { setError(extractError(e) || 'Failed to create link') }
     finally { setBusy(false) }
   }
 
   const stop = async () => {
     setBusy(true); setError(null)
     try { await onStop() }
-    catch (e: any) { setError(e?.response?.data?.error ?? e?.response?.data?.message ?? e?.message ?? 'Failed to stop sharing') }
+    catch (e) { setError(extractError(e) || 'Failed to stop sharing') }
     finally { setBusy(false) }
   }
 

@@ -11,15 +11,13 @@ import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.io.File;
 import java.io.IOException;
-import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.Instant;
-import java.time.LocalDate;
-import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -58,6 +56,11 @@ public class ProcessSupervisor {
     private final AppSettingsRepository settingsRepo;
     private final ConcurrentHashMap<String, ManagedProcess> live = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, SyncRun> syncRuns = new ConcurrentHashMap<>();
+    /**
+     * One lock per launch / command id, so a slow stop (stop command + port kill can take tens of
+     * seconds) only serialises operations on that same launch instead of blocking every other one.
+     */
+    private final ConcurrentHashMap<String, Object> locks = new ConcurrentHashMap<>();
     private final ScheduledExecutorService watchdog = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "pm-command-watchdog");
         t.setDaemon(true);
@@ -65,6 +68,8 @@ public class ProcessSupervisor {
     });
     /** Set once the JVM starts cascade-killing children, so their forced exits aren't reported as results. */
     private volatile boolean jvmShuttingDown = false;
+    /** Set when this Spring context closes (incl. DevTools restart); exit callbacks then leave the DB alone. */
+    private volatile boolean contextClosed = false;
 
     @Value("${pm.logs.dir}")
     private String logsDir;
@@ -101,6 +106,7 @@ public class ProcessSupervisor {
         // Always runs on context close (including DevTools restart). Only release
         // our own resources; do NOT kill child projects here.
         log.info("Context close: detaching {} live process(es) — children keep running", live.size());
+        contextClosed = true;
         watchdog.shutdownNow();
         live.values().forEach(ManagedProcess::close);
         live.clear();
@@ -134,9 +140,20 @@ public class ProcessSupervisor {
         }
     }
 
+    private Object lockFor(String id) {
+        return locks.computeIfAbsent(id, k -> new Object());
+    }
+
     /** Start a launch of a project. Throws if already running. */
-    public synchronized ManagedProcess start(Launch launch, Project project) {
-        if (statusOf(launch.getId()) == ProjectStatus.RUNNING || statusOf(launch.getId()) == ProjectStatus.ATTACHED) {
+    public ManagedProcess start(Launch launch, Project project) {
+        synchronized (lockFor(launch.getId())) {
+            return doStart(launch, project);
+        }
+    }
+
+    private ManagedProcess doStart(Launch launch, Project project) {
+        ProjectStatus current = statusOf(launch.getId());
+        if (current == ProjectStatus.RUNNING || current == ProjectStatus.ATTACHED) {
             throw new IllegalStateException("Launch already running: " + project.getName() + " / " + launch.getName());
         }
 
@@ -164,9 +181,7 @@ public class ProcessSupervisor {
             throw new RuntimeException("Failed to start process: " + e.getMessage(), e);
         }
 
-        Path logFile = Paths.get(logsDir,
-                launch.getId() + "-" + LocalDate.now().format(DateTimeFormatter.ISO_DATE) + ".log");
-        ManagedProcess mp = new ManagedProcess(launch.getId(), p, new RingBuffer(ringCapacity), logFile);
+        ManagedProcess mp = new ManagedProcess(launch.getId(), p, new RingBuffer(ringCapacity), Paths.get(logsDir));
         live.put(launch.getId(), mp);
 
         RuntimeStateEntity state = new RuntimeStateEntity();
@@ -176,12 +191,67 @@ public class ProcessSupervisor {
         state.setRecordedPorts(launch.getPorts());
         runtimeRepo.save(state);
 
+        // Clean up as soon as the process exits on its own, so status reads never have to mutate.
+        p.onExit().thenRun(() -> onLaunchExit(launch.getId(), mp));
+
         log.info("Started {} / {} (pid={}, cmd={})", project.getName(), launch.getName(), p.pid(), launch.getStartCommand());
         return mp;
     }
 
+    /**
+     * Evicts an exited launch and drops its runtime record. Only touches state that still belongs to
+     * this process, so a quick restart of the same launch is never clobbered by the old exit.
+     * {@link ManagedProcess#close()} is deliberately not called: the stdout pump drains the remaining
+     * output and completes the subscribers on its own.
+     */
+    private void onLaunchExit(String launchId, ManagedProcess mp) {
+        if (contextClosed || jvmShuttingDown) return;
+        live.remove(launchId, mp);
+        deleteRuntimeRecordIfPid(launchId, mp.getPid());
+    }
+
+    private void deleteRuntimeRecordIfPid(String launchId, long pid) {
+        try {
+            runtimeRepo.findById(launchId)
+                    .filter(st -> st.getPid() == pid)
+                    .ifPresent(runtimeRepo::delete);
+        } catch (RuntimeException e) {
+            log.debug("Could not purge runtime record of {}: {}", launchId, e.toString());
+        }
+    }
+
+    /**
+     * Safety net for state the exit callbacks can't cover: launches re-attached after a PM restart
+     * (no {@link Process} to watch) and anything a callback missed.
+     */
+    @Scheduled(initialDelay = 2_000, fixedDelay = 10_000)
+    void purgeStaleRuntimeState() {
+        if (contextClosed || jvmShuttingDown) return;
+        live.forEach((id, mp) -> {
+            if (!mp.isAlive()) live.remove(id, mp);
+        });
+        try {
+            for (RuntimeStateEntity st : runtimeRepo.findAll()) {
+                if (live.containsKey(st.getLaunchId())) continue;
+                boolean alive = ProcessHandle.of(st.getPid()).map(ProcessHandle::isAlive).orElse(false);
+                if (!alive) {
+                    deleteRuntimeRecordIfPid(st.getLaunchId(), st.getPid());
+                    log.debug("Purged stale runtime record of {} (pid={})", st.getLaunchId(), st.getPid());
+                }
+            }
+        } catch (RuntimeException e) {
+            log.debug("purgeStaleRuntimeState failed: {}", e.toString());
+        }
+    }
+
     /** Stop a launch: optional stop command -> kill process tree -> kill by ports. */
-    public synchronized void stop(Launch launch, Project project) {
+    public void stop(Launch launch, Project project) {
+        synchronized (lockFor(launch.getId())) {
+            doStop(launch, project);
+        }
+    }
+
+    private void doStop(Launch launch, Project project) {
         ManagedProcess mp = live.get(launch.getId());
         Optional<RuntimeStateEntity> stateOpt = runtimeRepo.findById(launch.getId());
 
@@ -218,12 +288,13 @@ public class ProcessSupervisor {
             PortUtils.killByPorts(ports);
         }
 
-        // 4) Cleanup.
+        // 4) Cleanup. The exit callback may be purging the same record concurrently, so go through
+        // the race-tolerant helper instead of deleting the (possibly already gone) entity directly.
         if (mp != null) {
             mp.close();
-            live.remove(launch.getId());
+            live.remove(launch.getId(), mp);
         }
-        stateOpt.ifPresent(runtimeRepo::delete);
+        stateOpt.ifPresent(st -> deleteRuntimeRecordIfPid(launch.getId(), st.getPid()));
         log.info("Stopped {} / {} (pid={})", project.getName(), launch.getName(), pid);
     }
 
@@ -304,7 +375,13 @@ public class ProcessSupervisor {
      * {@code onExit} (optional) receives how the script ended when it finishes; it is
      * not called when the JVM is shutting down.
      */
-    public synchronized void runCommandAsync(Project project, ProjectCommand command, Consumer<CommandExit> onExit) {
+    public void runCommandAsync(Project project, ProjectCommand command, Consumer<CommandExit> onExit) {
+        synchronized (lockFor(command.getId())) {
+            doRunCommandAsync(project, command, onExit);
+        }
+    }
+
+    private void doRunCommandAsync(Project project, ProjectCommand command, Consumer<CommandExit> onExit) {
         if (command.getCommand() == null || command.getCommand().isBlank()) {
             throw new IllegalStateException("No command configured for: " + command.getName());
         }
@@ -327,9 +404,7 @@ public class ProcessSupervisor {
             throw new RuntimeException("Failed to start command '" + command.getName() + "': " + e.getMessage(), e);
         }
 
-        Path logFile = Paths.get(logsDir,
-                command.getId() + "-" + LocalDate.now().format(DateTimeFormatter.ISO_DATE) + ".log");
-        ManagedProcess mp = new ManagedProcess(command.getId(), p, new RingBuffer(ringCapacity), logFile);
+        ManagedProcess mp = new ManagedProcess(command.getId(), p, new RingBuffer(ringCapacity), Paths.get(logsDir));
         live.put(command.getId(), mp);
 
         Integer timeout = command.getTimeoutSeconds();
@@ -467,29 +542,20 @@ public class ProcessSupervisor {
         }
     }
 
-    /** Resolve current status without mutation. */
+    /**
+     * Resolve current status. Read-only: exited processes are cleaned up by their exit callback and
+     * by {@link #purgeStaleRuntimeState()}, never here.
+     */
     public ProjectStatus statusOf(String launchId) {
         ManagedProcess mp = live.get(launchId);
         if (mp != null) {
-            if (mp.isAlive()) {
-                return ProjectStatus.RUNNING;
-            }
-            // Process exited abnormally — evict from live registry and purge runtime record.
-            mp.close();
-            live.remove(launchId);
-            runtimeRepo.findById(launchId).ifPresent(runtimeRepo::delete);
-            return ProjectStatus.STOPPED;
+            return mp.isAlive() ? ProjectStatus.RUNNING : ProjectStatus.STOPPED;
         }
-        Optional<RuntimeStateEntity> stateOpt = runtimeRepo.findById(launchId);
-        if (stateOpt.isPresent()) {
-            Optional<ProcessHandle> handle = ProcessHandle.of(stateOpt.get().getPid());
-            if (handle.isPresent() && handle.get().isAlive()) {
-                return ProjectStatus.ATTACHED;
-            }
-            // PID dead — clean up stale record.
-            runtimeRepo.delete(stateOpt.get());
-        }
-        return ProjectStatus.STOPPED;
+        boolean attached = runtimeRepo.findById(launchId)
+                .flatMap(st -> ProcessHandle.of(st.getPid()))
+                .map(ProcessHandle::isAlive)
+                .orElse(false);
+        return attached ? ProjectStatus.ATTACHED : ProjectStatus.STOPPED;
     }
 
     public Optional<ManagedProcess> getLive(String projectId) {

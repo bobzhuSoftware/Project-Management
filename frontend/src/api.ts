@@ -3,6 +3,13 @@ import type { AppSettings, BuildRecordDto, GitDiffDto, GitFileChange, GitStatusD
 
 const api = axios.create({ baseURL: '/api', timeout: 30000 })
 
+/**
+ * For calls whose duration the backend already bounds itself (command timeout, stop command +
+ * process/port kill, per-step git timeouts, tunnel start timeout). A client-side cut-off would
+ * report a failure while the work is still running on the server.
+ */
+const SERVER_BOUNDED = { timeout: 0 }
+
 export interface LaunchPayload {
   id?: string
   name: string
@@ -39,7 +46,7 @@ export const projectsApi = {
   update: (id: string, p: ProjectPayload) => api.put<ProjectDto>(`/projects/${id}`, p).then(r => r.data),
   remove: (id: string) => api.delete(`/projects/${id}`),
   runCommand: (id: string, commandId: string) =>
-    api.post<string>(`/projects/${id}/commands/${commandId}/run`).then(r => r.data),
+    api.post<string>(`/projects/${id}/commands/${commandId}/run`, null, SERVER_BOUNDED).then(r => r.data),
   stopCommand: (id: string, commandId: string) =>
     api.post<boolean>(`/projects/${id}/commands/${commandId}/stop`).then(r => r.data),
   reorder: (orderedIds: string[]) => api.put('/projects/reorder', orderedIds),
@@ -50,9 +57,9 @@ export const projectsApi = {
 
 export const launchesApi = {
   start: (launchId: string) => api.post<ProjectDto>(`/launches/${launchId}/start`).then(r => r.data),
-  stop: (launchId: string) => api.post<ProjectDto>(`/launches/${launchId}/stop`).then(r => r.data),
+  stop: (launchId: string) => api.post<ProjectDto>(`/launches/${launchId}/stop`, null, SERVER_BOUNDED).then(r => r.data),
   setReach: (launchId: string, reach: Reach, shareTtlMinutes?: number | null) =>
-    api.put<ProjectDto>(`/launches/${launchId}/reach`, { reach, shareTtlMinutes }).then(r => r.data),
+    api.put<ProjectDto>(`/launches/${launchId}/reach`, { reach, shareTtlMinutes }, SERVER_BOUNDED).then(r => r.data),
   builds: (launchId: string) => api.get<BuildRecordDto[]>(`/launches/${launchId}/builds`).then(r => r.data),
 }
 
@@ -66,9 +73,9 @@ export const gitApi = {
   status: (id: string, refresh = false, checkRemote = false) =>
     api.get<GitStatusDto>(`/projects/${id}/git/status`, { params: { refresh, checkRemote } }).then(r => r.data),
   sync: (id: string, message: string, paths?: string[]) =>
-    api.post<GitSyncResultDto>(`/projects/${id}/git/sync`, { message, paths }).then(r => r.data),
+    api.post<GitSyncResultDto>(`/projects/${id}/git/sync`, { message, paths }, SERVER_BOUNDED).then(r => r.data),
   pull: (id: string, force = false) =>
-    api.post<GitSyncResultDto>(`/projects/${id}/git/pull`, null, { params: { force } }).then(r => r.data),
+    api.post<GitSyncResultDto>(`/projects/${id}/git/pull`, null, { ...SERVER_BOUNDED, params: { force } }).then(r => r.data),
   diff: (id: string, path: string, staged: boolean) =>
     api.get<GitDiffDto>(`/projects/${id}/git/diff`, { params: { path, staged } }).then(r => r.data),
   incoming: (id: string) =>

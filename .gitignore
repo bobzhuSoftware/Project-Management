@@ -4,6 +4,7 @@ target/
 # ── Frontend ──────────────────────────────────────────────────────
 node_modules/
 dist/
+*.tsbuildinfo
 
 # ── Runtime logs ──────────────────────────────────────────────────
 # Use explicit paths to avoid accidentally ignoring com/pm/logs/ Java package

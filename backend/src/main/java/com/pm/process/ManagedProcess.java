@@ -17,6 +17,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.List;
@@ -37,26 +38,30 @@ public class ManagedProcess {
     @Getter private final long pid;
     @Getter private final Instant startedAt;
     @Getter private final RingBuffer logs;
-    @Getter private final Path logFile;
+    /** Directory of the archived log files, named {@code <id>-<yyyy-MM-dd>.log}; null disables archiving. */
+    private final Path logDir;
 
     private final List<SseEmitter> subscribers = new CopyOnWriteArrayList<>();
     private final Thread pumpThread;
     private final Object fileLock = new Object();
+    /** Guarded by {@link #fileLock}: the open writer and the day it was opened for (rolls over at midnight). */
     private BufferedWriter fileWriter;
+    private LocalDate fileDate;
+    private boolean fileDone;
     private volatile boolean closed = false;
     /** Last time the process produced a line of output (or its start time); lets the UI flag a stuck command. */
     @Getter private volatile Instant lastOutputAt;
     @Getter private volatile boolean cancelRequested = false;
     @Getter private volatile boolean timedOut = false;
 
-    public ManagedProcess(String projectId, Process process, RingBuffer logs, Path logFile) {
+    public ManagedProcess(String projectId, Process process, RingBuffer logs, Path logDir) {
         this.projectId = projectId;
         this.process = process;
         this.pid = process.pid();
         this.startedAt = Instant.now();
         this.lastOutputAt = this.startedAt;
         this.logs = logs;
-        this.logFile = logFile;
+        this.logDir = logDir;
 
         this.pumpThread = new Thread(this::pumpStdout, "pm-stdout-" + projectId);
         this.pumpThread.setDaemon(true);
@@ -100,9 +105,9 @@ public class ManagedProcess {
     }
 
     private void pumpStdout() {
-        try (InputStream in = process.getInputStream();
-             BufferedWriter w = openLogFile()) {
-            synchronized (fileLock) { fileWriter = w; }
+        try (InputStream in = process.getInputStream()) {
+            // Create today's file up front so a silent process still has an archived log.
+            synchronized (fileLock) { writerForToday(); }
 
             ByteArrayOutputStream lineBuf = new ByteArrayOutputStream(512);
             int b;
@@ -117,9 +122,13 @@ public class ManagedProcess {
         } catch (IOException e) {
             log.warn("[{}] stdout pump error: {}", projectId, e.getMessage());
         } finally {
-            synchronized (fileLock) { fileWriter = null; }
             String exitLine = "[pm] process exited with code " + (process.isAlive() ? "?" : process.exitValue());
             logs.add(exitLine);
+            writeToFile(exitLine);
+            synchronized (fileLock) {
+                closeWriter();
+                fileDone = true;
+            }
             broadcast(exitLine);
             subscribers.forEach(SseEmitter::complete);
             subscribers.clear();
@@ -155,25 +164,52 @@ public class ManagedProcess {
         }
     }
 
-    private BufferedWriter openLogFile() throws IOException {
-        if (logFile == null) return null;
-        Files.createDirectories(logFile.getParent());
-        return Files.newBufferedWriter(
-                logFile,
-                StandardCharsets.UTF_8,
-                StandardOpenOption.CREATE,
-                StandardOpenOption.APPEND);
+    /**
+     * Returns the writer for today's file, rolling over to a new file when the date changes. If the
+     * file can't be opened the writer stays null until the next day, so a broken path isn't retried per line.
+     * Caller must hold {@link #fileLock}.
+     */
+    private BufferedWriter writerForToday() {
+        if (fileDone || logDir == null) return null;
+        LocalDate today = LocalDate.now();
+        if (today.equals(fileDate)) return fileWriter;
+        closeWriter();
+        fileDate = today;
+        Path file = logDir.resolve(projectId + "-" + today.format(DateTimeFormatter.ISO_DATE) + ".log");
+        try {
+            Files.createDirectories(logDir);
+            fileWriter = Files.newBufferedWriter(
+                    file,
+                    StandardCharsets.UTF_8,
+                    StandardOpenOption.CREATE,
+                    StandardOpenOption.APPEND);
+        } catch (IOException e) {
+            log.warn("[{}] cannot open log file {}: {}", projectId, file, e.getMessage());
+        }
+        return fileWriter;
+    }
+
+    /** Caller must hold {@link #fileLock}. */
+    private void closeWriter() {
+        if (fileWriter == null) return;
+        try {
+            fileWriter.close();
+        } catch (IOException ignored) {
+        } finally {
+            fileWriter = null;
+        }
     }
 
     private void writeToFile(String line) {
         synchronized (fileLock) {
-            if (fileWriter == null) return;
+            BufferedWriter w = writerForToday();
+            if (w == null) return;
             try {
-                fileWriter.write(DateTimeFormatter.ISO_INSTANT.format(Instant.now()));
-                fileWriter.write(" ");
-                fileWriter.write(line);
-                fileWriter.newLine();
-                fileWriter.flush();
+                w.write(DateTimeFormatter.ISO_INSTANT.format(Instant.now()));
+                w.write(" ");
+                w.write(line);
+                w.newLine();
+                w.flush();
             } catch (IOException ignored) {}
         }
     }

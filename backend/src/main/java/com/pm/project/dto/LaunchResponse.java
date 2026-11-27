@@ -58,10 +58,12 @@ public class LaunchResponse {
         r.sortOrder = l.getSortOrder();
         r.status = status;
         r.detectedPorts = detectedPorts;
-        if (live != null) {
+        // A runtime record can briefly outlive its process (it's purged asynchronously); never show its PID then.
+        boolean up = status == ProjectStatus.RUNNING || status == ProjectStatus.ATTACHED;
+        if (up && live != null) {
             r.pid = live.getPid();
             r.startedAt = live.getStartedAt();
-        } else if (attached != null) {
+        } else if (up && attached != null) {
             r.pid = attached.getPid();
             r.startedAt = attached.getStartedAt();
         }

@@ -22,8 +22,10 @@ public class LaunchService {
     private final MdnsResponder mdns;
     private final TunnelManager tunnels;
 
-    /** Starts the launch and returns its parent project id. */
-    @Transactional
+    /**
+     * Starts the launch and returns its parent project id. Not transactional: process start/stop
+     * can take tens of seconds and must not hold a DB connection; each repository call commits on its own.
+     */
     public String start(String launchId) {
         Launch launch = launchRepo.findById(launchId)
                 .orElseThrow(() -> new ProjectService.NotFoundException("Launch not found: " + launchId));
@@ -33,8 +35,7 @@ public class LaunchService {
         return project.getId();
     }
 
-    /** Stops the launch and returns its parent project id. */
-    @Transactional
+    /** Stops the launch and returns its parent project id. Not transactional, see {@link #start}. */
     public String stop(String launchId) {
         Launch launch = launchRepo.findById(launchId)
                 .orElseThrow(() -> new ProjectService.NotFoundException("Launch not found: " + launchId));

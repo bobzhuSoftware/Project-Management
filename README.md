@@ -9,7 +9,7 @@ Local dashboard to register and operate the many side projects under `C:\Users\B
 - Process control: `ProcessBuilder` + `ProcessHandle.descendants()` + PowerShell port-kill fallback
 - Persistence: H2 file `./data/pm.mv.db`
 - Logs:
-  - Managed projects: per-process in-memory ring buffer (last 2000 lines) + per-day file under `./logs/` (named `<launchId>-<date>.log`)
+  - Managed projects: per-process in-memory ring buffer (last 2000 lines) + per-day file under `./logs/` (named `<launchId>-<date>.log`, rolls over at midnight; files older than `pm.logs.retention-days` — default 14 — are deleted on startup and daily at 03:30)
   - PM backend itself: rolling file under `./logs/backend/pm-backend.log` (see **Backend logs** below)
 
 ## Run
@@ -30,6 +30,25 @@ To stop everything (backend, frontend, and anything still bound on 8090/5180):
 ```cmd
 powershell -ExecutionPolicy Bypass -File stop-dev.ps1
 ```
+
+Frontend lint (ESLint flat config in `frontend/eslint.config.js`):
+
+```cmd
+cd frontend && npm run lint
+```
+
+## Commit messages
+
+Prefix each commit with its type and say what changed, e.g. `fix: stop no longer blocks other launches`.
+
+| Prefix      | Use for                                   |
+|-------------|-------------------------------------------|
+| `feat:`     | new user-visible behaviour                |
+| `fix:`      | bug fix                                   |
+| `refactor:` | restructuring without behaviour change    |
+| `docs:`     | README / `doc/` only                      |
+| `chore:`    | build, dependencies, config, tooling      |
+| `test:`     | tests only                                |
 
 ## Tray mode (app-like quick launch)
 
