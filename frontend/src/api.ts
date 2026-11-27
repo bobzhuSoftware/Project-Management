@@ -1,5 +1,5 @@
 import axios from 'axios'
-import type { AppSettings, BuildRecordDto, GitDiffDto, GitFileChange, GitStatusDto, GitSyncResultDto, ProjectCategory, ProjectDto, Reach } from './types'
+import type { AppSettings, BuildRecordDto, GitDiffDto, GitFileChange, GitStatusDto, GitSyncResultDto, ProjectCategory, ProjectDto, Reach, ScaffoldDraft, ScaffoldRuleDto } from './types'
 
 const api = axios.create({ baseURL: '/api', timeout: 30000 })
 
@@ -19,6 +19,8 @@ export interface ProjectCommandPayload {
   script?: boolean
   timeoutSeconds?: number | null
   buildForLaunchId?: string | null
+  /** Index into the request's launches, for linking a launch that is created by the same save. */
+  buildForLaunchIndex?: number | null
 }
 
 export interface ProjectPayload {
@@ -78,6 +80,16 @@ export const gitApi = {
 export const settingsApi = {
   get: () => api.get<AppSettings>('/settings').then(r => r.data),
   save: (s: AppSettings) => api.put<AppSettings>('/settings', s).then(r => r.data),
+}
+
+export const scaffoldApi = {
+  preview: (rootDirectory: string, copyFromProjectId?: string | null) =>
+    api.post<ScaffoldDraft>('/scaffold/preview', { rootDirectory, copyFromProjectId: copyFromProjectId || null })
+      .then(r => r.data),
+  rules: () => api.get<ScaffoldRuleDto[]>('/scaffold/rules').then(r => r.data),
+  saveRules: (rules: ScaffoldRuleDto[]) => api.put<ScaffoldRuleDto[]>('/scaffold/rules', rules).then(r => r.data),
+  defaultRules: () => api.get<ScaffoldRuleDto[]>('/scaffold/rules/defaults').then(r => r.data),
+  learnRules: () => api.get<ScaffoldRuleDto[]>('/scaffold/rules/learn').then(r => r.data),
 }
 
 export const logsApi = {

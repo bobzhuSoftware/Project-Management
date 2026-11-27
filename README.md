@@ -82,6 +82,27 @@ For each project register:
 - **Stop Command** *(optional)* — e.g. `powershell -ExecutionPolicy Bypass -File stop-dev.ps1`
 - **Ports** — used for status detection and as a kill-by-port fallback when the process tree can't be reached
 
+### Quick setup (auto-fill launches and commands)
+
+After entering the root directory in the New/Edit Project form, click **Detect** under **Quick setup**.
+PM suggests launches and commands from three sources. Tick the ones you want and click **Add selected**:
+
+| Source   | What it produces |
+|----------|------------------|
+| `script` | Root-level `start-X.cmd/.bat/.ps1` → launch **X**. A matching `stop-X` becomes its stop command. Ports come from `[int]$XxxPort = 8080` / `[int[]]$Ports = @(…)` defaults in `start-X.ps1` / `stop-X.ps1`. `build-X` becomes a script command that **builds launch X**. Other root `.cmd/.bat` files become script commands. |
+| `rule`   | For every Maven (`pom.xml`) / npm (`package.json`) folder (root, or a first-level sub-folder like `backend`), each enabled **command rule** expands into a command, e.g. `mvn -f backend\pom.xml clean`, `npm --prefix frontend install`, `npm --prefix frontend run build`. |
+| `copied` | Optionally pick **Copy from: <project>** to also copy another project's launches and commands. Absolute paths under its root are re-pointed to the new root. Its ports are not copied. |
+
+On duplicates, copied beats script, and script beats rule. Suggestions already in the form are skipped. Nothing is saved until you click **Save**.
+
+Command rules are edited under **⚙ Settings → Edit command rules…**. Templates can use:
+
+- `${dir}` — the folder relative to the root, or `.` for the root itself.
+- `${label}` — the folder name, empty for the root.
+- `${script}` — an npm script name. The rule produces one command per listed script that exists in `package.json`.
+
+A template without `${dir}` runs inside the folder (`cd /d <dir> && …`). Built-in defaults are seeded on first start and can be re-added at any time. **Learn from my projects** generalises the Maven/npm commands of already registered projects into new rules for you to review.
+
 ## Status semantics
 
 | Status     | Meaning                                                                              |

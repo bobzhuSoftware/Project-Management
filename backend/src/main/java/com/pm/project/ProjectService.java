@@ -73,8 +73,8 @@ public class ProjectService {
         p.setCreatedAt(now);
         p.setUpdatedAt(now);
         Project saved = repo.save(p);
-        reconcileLaunches(saved, req.launches);
-        reconcileCommands(saved.getId(), req.commands);
+        List<String> launchIds = reconcileLaunches(saved, req.launches);
+        reconcileCommands(saved.getId(), req.commands, launchIds);
         gitService.applyPushHook(saved);
         return toResponse(saved);
     }
@@ -91,8 +91,8 @@ public class ProjectService {
         applyRequest(p, req);
         p.setUpdatedAt(Instant.now());
         Project saved = repo.save(p);
-        reconcileLaunches(saved, req.launches);
-        reconcileCommands(saved.getId(), req.commands);
+        List<String> launchIds = reconcileLaunches(saved, req.launches);
+        reconcileCommands(saved.getId(), req.commands, launchIds);
         gitService.applyPushHook(saved);
         return toResponse(saved);
     }
@@ -249,8 +249,8 @@ public class ProjectService {
         p.setPushEnabled(req.pushEnabled == null || req.pushEnabled);
     }
 
-    /** Creates/updates/removes launches so the persisted set matches the request. */
-    private void reconcileLaunches(Project project, List<LaunchRequest> requested) {
+    /** Creates/updates/removes launches so the persisted set matches the request; returns saved ids in request order. */
+    private List<String> reconcileLaunches(Project project, List<LaunchRequest> requested) {
         String projectId = project.getId();
         Map<String, Launch> existing = launchRepo.findByProjectIdOrderBySortOrderAsc(projectId).stream()
                 .collect(Collectors.toMap(Launch::getId, Function.identity()));
@@ -261,6 +261,7 @@ public class ProjectService {
                 .map(a -> a.toLowerCase(Locale.ROOT))
                 .collect(Collectors.toCollection(HashSet::new));
         Set<String> keep = new HashSet<>();
+        List<String> savedIds = new ArrayList<>();
         Instant now = Instant.now();
 
         for (int i = 0; i < requested.size(); i++) {
@@ -289,6 +290,7 @@ public class ProjectService {
             assignAlias(launch, lr, project, requested.size(), takenAliases);
             launchRepo.save(launch);
             keep.add(launch.getId());
+            savedIds.add(launch.getId());
         }
 
         for (Launch old : existing.values()) {
@@ -308,10 +310,11 @@ public class ProjectService {
             builds.deleteByLaunchId(old.getId());
             launchRepo.delete(old);
         }
+        return savedIds;
     }
 
     /** Creates/updates/removes commands so the persisted set matches the request. */
-    private void reconcileCommands(String projectId, List<ProjectCommandRequest> requested) {
+    private void reconcileCommands(String projectId, List<ProjectCommandRequest> requested, List<String> launchIds) {
         List<ProjectCommandRequest> list = requested != null ? requested : List.of();
         Map<String, ProjectCommand> existing = commandRepo.findByProjectIdOrderBySortOrderAsc(projectId).stream()
                 .collect(Collectors.toMap(ProjectCommand::getId, Function.identity()));
@@ -325,6 +328,14 @@ public class ProjectService {
             String buildFor = cr.buildForLaunchId != null && !cr.buildForLaunchId.isBlank()
                     ? cr.buildForLaunchId.trim()
                     : null;
+            if (buildFor == null && cr.buildForLaunchIndex != null) {
+                int idx = cr.buildForLaunchIndex;
+                if (idx < 0 || idx >= launchIds.size()) {
+                    throw new IllegalArgumentException(
+                            "Command '" + cr.name.trim() + "' builds a launch index that does not exist.");
+                }
+                buildFor = launchIds.get(idx);
+            }
             if (buildFor != null && !projectLaunchIds.contains(buildFor)) {
                 throw new IllegalArgumentException(
                         "Command '" + cr.name.trim() + "' builds a launch that does not belong to this project.");

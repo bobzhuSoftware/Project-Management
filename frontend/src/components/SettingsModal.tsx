@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { extractError, settingsApi } from '../api'
+import { ScaffoldRulesModal } from './ScaffoldRulesModal'
 
 interface Props {
   onClose: () => void
@@ -11,6 +12,7 @@ export function SettingsModal({ onClose }: Props) {
   const [busy, setBusy] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [showRules, setShowRules] = useState(false)
 
   useEffect(() => {
     settingsApi.get()
@@ -38,6 +40,8 @@ export function SettingsModal({ onClose }: Props) {
     if (e.key === 'Enter') save()
     if (e.key === 'Escape') onClose()
   }
+
+  if (showRules) return <ScaffoldRulesModal onClose={() => setShowRules(false)} />
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -68,6 +72,13 @@ export function SettingsModal({ onClose }: Props) {
             When set, <strong>JAVA_HOME</strong> / <strong>NODE_HOME</strong> and <strong>PATH</strong> are overridden for every
             managed project at launch. Leave blank to use the system default.
           </p>
+          <div className="form-row" style={{ marginTop: 16 }}>
+            <label>New project quick setup</label>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <button type="button" onClick={() => setShowRules(true)}>Edit command rules…</button>
+              <span className="muted">Maven / npm command templates suggested when detecting a new project's folder.</span>
+            </div>
+          </div>
         </div>
         <div className="form-actions">
           <button onClick={onClose} disabled={busy}>Cancel</button>

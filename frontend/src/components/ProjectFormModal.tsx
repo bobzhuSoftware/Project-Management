@@ -1,9 +1,11 @@
 import { useState } from 'react'
 import { extractError, projectsApi, type LaunchPayload, type ProjectCommandPayload } from '../api'
-import type { ProjectCategory, ProjectDto } from '../types'
+import type { ProjectCategory, ProjectDto, ScaffoldDraft } from '../types'
+import { normalizeCommand, ScaffoldPanel } from './ScaffoldPanel'
 
 interface Props {
   project: ProjectDto | null
+  projects: ProjectDto[]
   defaultCategory?: ProjectCategory
   onClose: (changed: boolean) => void
 }
@@ -32,7 +34,8 @@ interface CommandForm {
   requireStopped: boolean
   script: boolean
   timeoutSeconds: string
-  buildForLaunchId: string
+  /** uid of the form launch this command builds ('' = none); works for unsaved launches too. */
+  buildForLaunchUid: string
 }
 
 const newUid = () =>
@@ -66,10 +69,17 @@ function initLaunches(project: ProjectDto | null): LaunchForm[] {
       ports: (l.ports ?? []).join(', '),
     }))
   }
-  return [{ uid: newUid(), name: 'default', startCommand: 'start-dev.cmd', stopCommand: '', ports: '' }]
+  return [{ uid: newUid(), name: PLACEHOLDER_LAUNCH.name, startCommand: PLACEHOLDER_LAUNCH.startCommand, stopCommand: '', ports: '' }]
 }
 
-function initCommands(project: ProjectDto | null): CommandForm[] {
+const PLACEHOLDER_LAUNCH = { name: 'default', startCommand: 'start-dev.cmd' }
+
+/** The untouched default launch a new project starts with; scaffolding replaces it. */
+const isPlaceholderOnly = (ls: LaunchForm[]) =>
+  ls.length === 1 && !ls[0].id && ls[0].name === PLACEHOLDER_LAUNCH.name &&
+  ls[0].startCommand === PLACEHOLDER_LAUNCH.startCommand && !ls[0].stopCommand && !ls[0].ports
+
+function initCommands(project: ProjectDto | null, launches: LaunchForm[]): CommandForm[] {
   if (project && project.commands && project.commands.length > 0) {
     return project.commands.map(c => ({
       uid: newUid(),
@@ -79,13 +89,13 @@ function initCommands(project: ProjectDto | null): CommandForm[] {
       requireStopped: c.requireStopped,
       script: c.script,
       timeoutSeconds: c.timeoutSeconds != null ? String(c.timeoutSeconds) : '',
-      buildForLaunchId: c.buildForLaunchId ?? '',
+      buildForLaunchUid: launches.find(l => l.id && l.id === c.buildForLaunchId)?.uid ?? '',
     }))
   }
   return []
 }
 
-export function ProjectFormModal({ project, defaultCategory, onClose }: Props) {
+export function ProjectFormModal({ project, projects, defaultCategory, onClose }: Props) {
   const [name, setName] = useState(project?.name ?? '')
   const [rootDirectory, setRootDirectory] = useState(project?.rootDirectory ?? '')
   const [description, setDescription] = useState(project?.description ?? '')
@@ -117,7 +127,7 @@ export function ProjectFormModal({ project, defaultCategory, onClose }: Props) {
       return next
     })
 
-  const [commands, setCommands] = useState<CommandForm[]>(() => initCommands(project))
+  const [commands, setCommands] = useState<CommandForm[]>(() => initCommands(project, launches))
   // New (unsaved) commands start expanded for editing; existing ones start collapsed.
   const [cmdExpanded, setCmdExpanded] = useState<Set<string>>(
     () => new Set(commands.filter(c => !c.id).map(c => c.uid))
@@ -126,7 +136,7 @@ export function ProjectFormModal({ project, defaultCategory, onClose }: Props) {
     setCommands(cs => cs.map((c, i) => (i === idx ? { ...c, ...patch } : c)))
   const addCommand = () => {
     const uid = newUid()
-    setCommands(cs => [...cs, { uid, name: '', command: '', requireStopped: false, script: false, timeoutSeconds: '', buildForLaunchId: '' }])
+    setCommands(cs => [...cs, { uid, name: '', command: '', requireStopped: false, script: false, timeoutSeconds: '', buildForLaunchUid: '' }])
     setCmdExpanded(prev => new Set(prev).add(uid))
   }
   const removeCommand = (idx: number) =>
@@ -137,6 +147,41 @@ export function ProjectFormModal({ project, defaultCategory, onClose }: Props) {
       if (next.has(uid)) next.delete(uid); else next.add(uid)
       return next
     })
+
+  const placeholderOnly = !project && isPlaceholderOnly(launches)
+
+  const applyScaffold = (draft: ScaffoldDraft, launchIdx: number[], commandIdx: number[]) => {
+    const base = placeholderOnly && launchIdx.length > 0 ? [] : launches
+    // Draft launch key -> form launch uid, so build links survive (incl. to launches already in the form).
+    const keyToUid = new Map<string, string>()
+    for (const dl of draft.launches) {
+      const existing = base.find(l => normalizeCommand(l.startCommand) === normalizeCommand(dl.startCommand))
+      if (existing) keyToUid.set(dl.key, existing.uid)
+    }
+    const added: LaunchForm[] = launchIdx
+      .map(i => draft.launches[i])
+      .filter(dl => !keyToUid.has(dl.key))
+      .map(dl => {
+        const uid = newUid()
+        keyToUid.set(dl.key, uid)
+        return { uid, name: dl.name, startCommand: dl.startCommand, stopCommand: dl.stopCommand ?? '', ports: dl.ports.join(', ') }
+      })
+    const addedCommands: CommandForm[] = commandIdx
+      .map(i => draft.commands[i])
+      .filter(dc => !commands.some(c => normalizeCommand(c.command) === normalizeCommand(dc.command)))
+      .map(dc => ({
+        uid: newUid(),
+        name: dc.name,
+        command: dc.command,
+        requireStopped: dc.requireStopped,
+        script: dc.script,
+        timeoutSeconds: dc.timeoutSeconds != null ? String(dc.timeoutSeconds) : '',
+        buildForLaunchUid: dc.buildForLaunchKey ? keyToUid.get(dc.buildForLaunchKey) ?? '' : '',
+      }))
+    setLaunches([...base, ...added])
+    setCommands(cs => [...cs, ...addedCommands])
+    if (!name.trim() && draft.suggestedName) setName(draft.suggestedName)
+  }
 
   const save = async () => {
     setError(null); setBusy(true)
@@ -170,6 +215,7 @@ export function ProjectFormModal({ project, defaultCategory, onClose }: Props) {
           if (!Number.isInteger(n) || n <= 0) fail(`Command "${c.name || i + 1}" has an invalid timeout (seconds).`)
           timeoutSeconds = n
         }
+        const target = launches.findIndex(l => l.uid === c.buildForLaunchUid)
         return {
           id: c.id,
           name: c.name.trim(),
@@ -177,7 +223,8 @@ export function ProjectFormModal({ project, defaultCategory, onClose }: Props) {
           requireStopped: c.requireStopped,
           script: c.script,
           timeoutSeconds,
-          buildForLaunchId: launches.some(l => l.id && l.id === c.buildForLaunchId) ? c.buildForLaunchId : null,
+          buildForLaunchId: target >= 0 ? launches[target].id ?? null : null,
+          buildForLaunchIndex: target >= 0 && !launches[target].id ? target : null,
         }
       })
       const payload = {
@@ -236,6 +283,15 @@ export function ProjectFormModal({ project, defaultCategory, onClose }: Props) {
               Allow pushing to remote (disabling blocks push from this app and local git via a pre-push hook)
             </label>
           </div>
+
+          <ScaffoldPanel
+            rootDirectory={rootDirectory}
+            projects={projects}
+            currentProjectId={project?.id}
+            existingLaunchCommands={placeholderOnly ? [] : launches.map(l => normalizeCommand(l.startCommand))}
+            existingCommands={commands.map(c => normalizeCommand(c.command))}
+            onApply={applyScaffold}
+          />
 
           <div className="launches-editor">
             <div className="launches-editor-head">
@@ -393,19 +449,18 @@ export function ProjectFormModal({ project, defaultCategory, onClose }: Props) {
                       </label>
                       <label className="launch-field-label">Builds for launch</label>
                       <select
-                        value={launches.some(l => l.id && l.id === c.buildForLaunchId) ? c.buildForLaunchId : ''}
-                        onChange={e => updateCommand(i, { buildForLaunchId: e.target.value })}
+                        value={launches.some(l => l.uid === c.buildForLaunchUid) ? c.buildForLaunchUid : ''}
+                        onChange={e => updateCommand(i, { buildForLaunchUid: e.target.value })}
                       >
                         <option value="">— (not a build command)</option>
-                        {launches.filter(l => l.id).map(l => (
-                          <option key={l.id} value={l.id}>{l.name || 'Untitled launch'}</option>
+                        {launches.map(l => (
+                          <option key={l.uid} value={l.uid}>{l.name || 'Untitled launch'}</option>
                         ))}
                       </select>
                       <div className="launches-editor-hint muted">
-                        {c.buildForLaunchId
+                        {c.buildForLaunchUid
                           ? 'Running this command is recorded as a build of that launch, so PM can tell when it needs rebuilding.'
                           : 'Pick a launch to track builds and flag it when new commits need a rebuild.'}
-                        {launches.some(l => !l.id) && ' Newly added launches can be chosen after saving.'}
                       </div>
                       <label className="launch-field-label">
                         {c.script

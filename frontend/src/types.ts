@@ -138,6 +138,50 @@ export interface AppSettings {
   nodeHome: string | null
 }
 
+export type ScaffoldStack = 'MAVEN' | 'NPM'
+
+export type ScaffoldSource = 'COPY' | 'SCRIPT' | 'RULE'
+
+export interface ScaffoldRuleDto {
+  id?: string | null
+  stack: ScaffoldStack
+  name: string
+  command: string
+  /** Comma-separated npm scripts a ${script} template expands to; blank = every script. */
+  scriptNames?: string | null
+  requireStopped: boolean
+  script: boolean
+  timeoutSeconds?: number | null
+  enabled: boolean
+}
+
+export interface ScaffoldDraftLaunch {
+  key: string
+  name: string
+  startCommand: string
+  stopCommand?: string | null
+  ports: number[]
+  source: ScaffoldSource
+}
+
+export interface ScaffoldDraftCommand {
+  name: string
+  command: string
+  requireStopped: boolean
+  script: boolean
+  timeoutSeconds?: number | null
+  buildForLaunchKey?: string | null
+  source: ScaffoldSource
+}
+
+export interface ScaffoldDraft {
+  suggestedName?: string | null
+  stacks: { stack: ScaffoldStack; dir: string }[]
+  launches: ScaffoldDraftLaunch[]
+  commands: ScaffoldDraftCommand[]
+  warnings: string[]
+}
+
 export interface LaunchFormValues {
   id?: string
   name: string

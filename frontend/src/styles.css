@@ -391,3 +391,23 @@ tr.launch-row td.launch-indent { width: 24px; }
   font-size: 13px;
 }
 .launch-ports-input { max-width: 240px; }
+
+/* Quick setup (scaffold) panel in the project form */
+.scaffold-panel { margin-top: 6px; border-top: 1px solid var(--border); padding-top: 12px; }
+.scaffold-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.scaffold-controls select { max-width: 260px; }
+.scaffold-draft { display: flex; flex-direction: column; gap: 4px; border: 1px solid var(--accent); border-radius: 8px; padding: 10px; margin-bottom: 10px; background: var(--bg); }
+.scaffold-warning { color: var(--amber); font-size: 12px; }
+.scaffold-item { display: flex; align-items: baseline; gap: 8px; font-size: 13px; padding: 3px 0; cursor: pointer; min-width: 0; }
+.scaffold-item input { width: auto; flex: none; align-self: center; }
+.scaffold-item.exists { opacity: 0.55; cursor: default; }
+.scaffold-name { font-weight: 600; white-space: nowrap; }
+.scaffold-cmd { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
+.scaffold-source { flex: none; font-size: 10px; text-transform: uppercase; letter-spacing: 0.4px; border-radius: 8px; padding: 1px 6px; background: var(--panel-2); color: var(--muted); }
+.scaffold-source.COPY { color: var(--accent); }
+.scaffold-source.SCRIPT { color: var(--green); }
+.scaffold-source.RULE { color: var(--amber); }
+.scaffold-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
+.modal.scaffold-rules-modal { width: 780px; }
+.scaffold-rule.disabled { opacity: 0.6; }
+.scaffold-rule .checkbox-inline { display: flex; align-items: center; gap: 6px; font-size: 12px; white-space: nowrap; }

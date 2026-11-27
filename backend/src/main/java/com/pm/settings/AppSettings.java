@@ -32,4 +32,8 @@ public class AppSettings {
      */
     @Column(name = "node_home", length = 500)
     private String nodeHome;
+
+    /** Set once the built-in scaffold rules were seeded, so deleting them all doesn't bring them back. */
+    @Column(name = "scaffold_rules_seeded")
+    private Boolean scaffoldRulesSeeded;
 }

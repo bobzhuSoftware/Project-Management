@@ -283,6 +283,7 @@ export function App() {
       {showForm && (
         <ProjectFormModal
           project={editing}
+          projects={projects}
           defaultCategory={activeCategory === 'ALL' ? 'APPLICATION' : activeCategory}
           onClose={handleFormClose}
         />

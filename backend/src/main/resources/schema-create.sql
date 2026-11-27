@@ -88,6 +88,21 @@ CREATE TABLE IF NOT EXISTS build_records (
 );
 CREATE INDEX IF NOT EXISTS idx_build_records_launch ON build_records (launch_id, started_at);
 
+-- 新项目快速配置规则（按技术栈生成命令模板，支持 ${dir} / ${label} / ${script}）
+CREATE TABLE IF NOT EXISTS scaffold_rules (
+    id              VARCHAR(36)   NOT NULL,
+    stack           VARCHAR(32)   NOT NULL,
+    name            VARCHAR(200)  NOT NULL,
+    command         VARCHAR(2000) NOT NULL,
+    script_names    VARCHAR(500),
+    require_stopped BOOLEAN       NOT NULL DEFAULT FALSE,
+    script          BOOLEAN       NOT NULL DEFAULT FALSE,
+    timeout_seconds INT,
+    enabled         BOOLEAN       NOT NULL DEFAULT TRUE,
+    sort_order      INT           NOT NULL DEFAULT 0,
+    CONSTRAINT pk_scaffold_rules PRIMARY KEY (id)
+);
+
 -- 运行时状态表（记录已启动进程的 PID，project_id 列现存放 launch id）
 CREATE TABLE IF NOT EXISTS runtime_state (
     project_id  VARCHAR(36) NOT NULL,
