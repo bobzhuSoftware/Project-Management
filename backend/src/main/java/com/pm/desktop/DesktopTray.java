@@ -13,6 +13,7 @@ import java.awt.event.MouseEvent;
 import java.awt.image.BufferedImage;
 import java.net.URI;
 
+import jakarta.annotation.PreDestroy;
 import javax.swing.JDialog;
 import javax.swing.JMenuItem;
 import javax.swing.JPopupMenu;
@@ -61,6 +62,8 @@ public class DesktopTray {
 
     @EventListener(ApplicationReadyEvent.class)
     public void onReady() {
+        port = context.getEnvironment().getProperty("local.server.port", Integer.class, port);
+        TrayInstanceLock.publish(host, port);
         if (GraphicsEnvironment.isHeadless() || !SystemTray.isSupported()) {
             log.warn("System tray not supported; open {} in a browser manually.", url());
             return;
@@ -163,12 +166,22 @@ public class DesktopTray {
     }
 
     private void shutdown() {
-        if (trayIcon != null) {
-            SystemTray.getSystemTray().remove(trayIcon);
-        }
         supervisor.shutdownChildren();
         int code = SpringApplication.exit(context, () -> 0);
         System.exit(code);
+    }
+
+    /**
+     * Runs on every orderly stop (tray Quit, /api/_internal/shutdown, Ctrl+C / SIGTERM), so the icon
+     * doesn't linger as a ghost and later launches don't see this instance as still running.
+     */
+    @PreDestroy
+    void cleanup() {
+        TrayInstanceLock.unpublish();
+        if (trayIcon != null) {
+            SystemTray.getSystemTray().remove(trayIcon);
+            trayIcon = null;
+        }
     }
 
     private Image buildIcon() {

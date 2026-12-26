@@ -61,7 +61,8 @@ start-tray.cmd
 ```
 
 - First run builds the frontend and packages a fat jar automatically; later runs just launch the jar.
-- A tray icon appears near the clock. Double-click it (or right-click → **Open**) to open the UI; right-click → **Quit** to stop PM and the projects it runs.
+- A tray icon appears near the clock. Double-click it (or right-click → **Open**) to open the UI; right-click → **Quit** (or `stop-tray.cmd`) to stop PM and the projects it runs.
+- Single instance: running `start-tray.cmd` (or the jar) again while it's up just opens the existing UI instead of starting a second tray. The running instance holds a lock on `backend/data/pm-tray.lock` and records its port/PID in `backend/data/pm-tray.json`.
 - Runs on port 8090 with the same H2 database and logs as the dev flow.
 - Shows a Windows notification when a launch stops without being asked to (crash or exit) and when a script build fails or times out. Stops you trigger, cancelled builds and PM's own shutdown stay quiet.
 
@@ -69,11 +70,12 @@ Rebuild after changing code:
 
 ```cmd
 build-tray.cmd            REM rebuild frontend + jar
-start-tray.cmd -Rebuild   REM rebuild then launch
+start-tray.cmd -Rebuild   REM rebuild then launch (quit the running tray first)
 ```
 
 > Tray mode defaults to port 8090, but auto-shifts to the next free port if it's busy
 > (same behaviour as `start-dev.ps1`), so it can run alongside a running `start-dev.cmd`.
+> The single-instance rule only applies to tray mode; dev mode is unaffected.
 > Both modes share the same H2 database (`AUTO_SERVER` mode), so they see the same
 > projects. Development still uses `start-dev.cmd` (two ports + hot reload) as before.
 

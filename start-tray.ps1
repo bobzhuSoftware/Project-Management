@@ -39,6 +39,32 @@ if (Test-Path $javaHomeFile) {
   }
 }
 
+# ── Single instance: if a tray PM is already running, just open it ───────────
+# The backend enforces this too (file lock in main()), but checking here avoids
+# shifting to another port and spawning a JVM only for it to exit.
+$trayInfoFile = Join-Path $backendDir 'data\pm-tray.json'
+$runningUrl = $null
+if (Test-Path $trayInfoFile) {
+  try {
+    $info = Get-Content $trayInfoFile -Raw | ConvertFrom-Json
+    $running = Get-Process -Id ([int]$info.pid) -ErrorAction SilentlyContinue
+    if ($running -and $running.ProcessName -match '^javaw?$') {
+      $runningHost = if ($info.host) { $info.host } else { '127.0.0.1' }
+      $runningUrl = "http://$($runningHost):$($info.port)"
+    }
+  } catch {
+    Write-Host "Ignoring unreadable $trayInfoFile : $($_.Exception.Message)"
+  }
+}
+if ($runningUrl) {
+  if ($Rebuild) {
+    throw "Project Management (tray) is already running at $runningUrl (PID $($info.pid)). Quit it from the tray (or run stop-tray.cmd) before using -Rebuild."
+  }
+  Write-Host "Project Management (tray) is already running at $runningUrl (PID $($info.pid)); opening it."
+  Start-Process $runningUrl
+  exit 0
+}
+
 # Auto-pick a free port if the preferred one is busy (same behaviour as start-dev.ps1).
 # This lets tray mode coexist with a running dev backend — the tray opens whatever
 # port it ends up on, since DesktopTray reads server.port.
