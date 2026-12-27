@@ -17,7 +17,7 @@ import java.util.List;
 import java.util.stream.Stream;
 
 /**
- * Deletes archived managed-process logs ({@code <id>-<date>.log}, {@code tunnel-*.log}) older than
+ * Deletes archived managed-process logs ({@code <id>-<start-time>.log}, {@code tunnel-*.log}) older than
  * {@code pm.logs.retention-days}. Only top-level files are touched, so PM's own rolling log under
  * {@code logs/backend/} (managed by logback) is left alone. This also reclaims the logs of deleted
  * projects, launches and commands.

@@ -235,6 +235,13 @@ export function App() {
           command={logsFor.source.kind === 'command'
             ? projects.flatMap(p => p.commands ?? []).find(c => c.id === logsFor.source.id) ?? null
             : null}
+          runKey={(() => {
+            if (logsFor.source.kind === 'command') {
+              const c = projects.flatMap(p => p.commands ?? []).find(x => x.id === logsFor.source.id)
+              return c?.running ? c.startedAt ?? null : null
+            }
+            return projects.flatMap(p => p.launches).find(l => l.id === logsFor.source.id)?.startedAt ?? null
+          })()}
           onStopCommand={(cmd) => handleStopCommand(cmd.projectId, cmd)}
           onClose={() => setLogsFor(null)}
         />

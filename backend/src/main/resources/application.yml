@@ -33,7 +33,7 @@ pm:
   logs:
     dir: ./logs
     ring-capacity: 2000
-    # Archived managed-process logs (logs/<id>-<date>.log) older than this are deleted
+    # Archived managed-process logs (logs/<id>-<start-time>.log, one per run) older than this are deleted
     # on startup and daily at 03:30. 0 disables the cleanup.
     retention-days: 14
   proxy:

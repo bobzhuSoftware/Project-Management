@@ -14,6 +14,8 @@ interface Props {
   projectName: string
   /** Live state of the command being viewed (kind === 'command'); drives the status line and Stop button. */
   command?: ProjectCommandDto | null
+  /** Identifies the current run (e.g. its start time) while one is alive; a new value reconnects the live stream. */
+  runKey?: string | null
   onStopCommand?: (command: ProjectCommandDto) => void
   onClose: () => void
 }
@@ -63,7 +65,7 @@ function formatSpan(ms: number): string {
   return `${Math.floor(m / 60)}h ${m % 60}m`
 }
 
-export function LogsDrawer({ source, projectName, command, onStopCommand, onClose }: Props) {
+export function LogsDrawer({ source, projectName, command, runKey, onStopCommand, onClose }: Props) {
   const [tab, setTab] = useState<Tab>('live')
   const [lines, setLines] = useState<string[]>([])
   const [paused, setPaused] = useState(false)
@@ -81,6 +83,12 @@ export function LogsDrawer({ source, projectName, command, onStopCommand, onClos
 
   const running = !!command?.running
 
+  // The run the live stream is connected to. Follows runKey only to a new run, so a run that
+  // stops keeps its output on screen instead of being swapped for the archived tail.
+  const [streamRun, setStreamRun] = useState(runKey ?? null)
+  useEffect(() => {
+    if (runKey) setStreamRun(runKey)
+  }, [runKey])
   useEffect(() => { pausedRef.current = paused }, [paused])
 
   // Tick once a second while a command runs so elapsed / idle times stay current.
@@ -90,11 +98,13 @@ export function LogsDrawer({ source, projectName, command, onStopCommand, onClos
     return () => clearInterval(t)
   }, [running])
 
-  // Live SSE — only active on 'live' tab.
+  // Live SSE — only active on 'live' tab. Reconnects when a new run starts (streamRun changes).
   useEffect(() => {
     if (tab !== 'live') return
     setLines([])
     const es = new EventSource(logSourceApi.streamUrl(source.kind, source.id))
+    // Every connection replays the whole buffer, so start over rather than append duplicates.
+    es.onopen = () => setLines([])
     es.addEventListener('log', (ev: MessageEvent) => {
       setLines(prev => {
         const next = prev.length > 5000 ? prev.slice(prev.length - 5000) : prev.slice()
@@ -102,9 +112,12 @@ export function LogsDrawer({ source, projectName, command, onStopCommand, onClos
         return next
       })
     })
-    es.onerror = () => { /* server closed or no live process */ }
+    // The server ends the stream on purpose (process exited / archived tail sent); without closing,
+    // EventSource would reconnect every few seconds and replay the same lines forever.
+    es.addEventListener('end', () => es.close())
+    es.onerror = () => { /* network hiccup: EventSource retries, onopen resets the lines */ }
     return () => es.close()
-  }, [source.id, source.kind, tab])
+  }, [source.id, source.kind, tab, streamRun])
 
   // Load history file list when entering history tab.
   useEffect(() => {
@@ -202,7 +215,7 @@ export function LogsDrawer({ source, projectName, command, onStopCommand, onClos
                           title="Save the log lines currently shown (last 5000)"
                           onClick={() => { downloadVisible(); setMenu(null) }}>Visible lines</button>
                         <a href={logSourceApi.downloadLatestUrl(source.kind, source.id)}
-                          title="Download the complete on-disk log file"
+                          title="Download the complete on-disk log of this run"
                           onClick={() => setMenu(null)}>Full log file</a>
                       </div>
                     </>
@@ -219,7 +232,7 @@ export function LogsDrawer({ source, projectName, command, onStopCommand, onClos
                           title="Copy the log lines currently shown (last 5000)"
                           onClick={() => { copyAll(); flashCopyStatus('Copied'); setMenu(null) }}>Visible lines</button>
                         <button
-                          title="Copy the complete on-disk log file"
+                          title="Copy the complete on-disk log of this run"
                           onClick={() => { void copyFull(); setMenu(null) }}>Full log file</button>
                       </div>
                     </>

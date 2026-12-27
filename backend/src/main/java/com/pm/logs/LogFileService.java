@@ -1,5 +1,6 @@
 package com.pm.logs;
 
+import com.pm.process.ManagedProcess;
 import com.pm.project.ProjectService;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -11,7 +12,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.nio.file.attribute.FileTime;
 import java.time.Instant;
 import java.util.Comparator;
 import java.util.List;
@@ -20,13 +20,22 @@ import java.util.Optional;
 import java.util.stream.Stream;
 
 /**
- * Archived log files of managed processes ({@code <ownerId>-<date>.log} in {@code pm.logs.dir}),
+ * Archived log files of managed processes in {@code pm.logs.dir}, one per run
+ * ({@code <ownerId>-<yyyy-MM-dd_HH-mm-ss-SSS>.log}; older installs wrote one per day, {@code <ownerId>-<date>.log}),
  * where the owner is a launch or a script command. Shared by the launch and command log endpoints.
  */
 @Service
 public class LogFileService {
 
     private static final int TAIL_LINES = 500;
+
+    /**
+     * Orders an owner's files newest first by name, whose timestamp ({@code <id>-<yyyy-MM-dd_HH-mm-ss-SSS>.log},
+     * or legacy per-day {@code <id>-<yyyy-MM-dd>.log}) sorts chronologically. Modification time is not
+     * used: on restart the old run's exit line can land after the new run's file was created.
+     */
+    private static final Comparator<Path> NEWEST_FIRST =
+            Comparator.comparing((Path p) -> p.getFileName().toString()).reversed();
 
     public record LogFileEntry(String filename, long size, Instant modifiedAt) {}
 
@@ -39,17 +48,18 @@ public class LogFileService {
         this.dir = Paths.get(logsDir);
     }
 
-    /** Archived files of the owner, newest first. */
+    /** Archived files of the owner, newest run first. */
     public List<LogFileEntry> history(String ownerId) {
         return files(ownerId)
+                .sorted(NEWEST_FIRST)
                 .map(LogFileService::toEntry)
                 .filter(Objects::nonNull)
-                .sorted(Comparator.comparing(LogFileEntry::modifiedAt).reversed())
                 .toList();
     }
 
+    /** The owner's most recent run (or, for legacy per-day files, day). */
     public Optional<Path> latest(String ownerId) {
-        return files(ownerId).max(Comparator.comparing(LogFileService::modifiedTime));
+        return files(ownerId).min(NEWEST_FIRST);
     }
 
     /**
@@ -90,6 +100,7 @@ public class LogFileService {
                     }
                     send(emitter, msg.end());
                 }
+                emitter.send(SseEmitter.event().name(ManagedProcess.END_EVENT).data(""));
                 emitter.complete();
             } catch (Exception e) {
                 try { emitter.completeWithError(e); } catch (Exception ignored) {}
@@ -157,14 +168,6 @@ public class LogFileService {
                     .stream();
         } catch (IOException e) {
             return Stream.empty();
-        }
-    }
-
-    private static FileTime modifiedTime(Path p) {
-        try {
-            return Files.getLastModifiedTime(p);
-        } catch (IOException e) {
-            return FileTime.fromMillis(0);
         }
     }
 

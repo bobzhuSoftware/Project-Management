@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.List;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -45,5 +46,22 @@ class LogFileTailTest {
                 "行 4997 " + "x".repeat(47),
                 "行 4998 " + "x".repeat(48),
                 "行 4999 " + "x".repeat(49));
+    }
+
+    @Test
+    void latestIsTheNewestRunByNameNotByModificationTime() throws IOException {
+        Path legacyDay = Files.writeString(dir.resolve("abc-2026-12-27.log"), "old day");
+        Path earlierRun = Files.writeString(dir.resolve("abc-2026-12-27_13-25-45-601.log"), "run 1");
+        Path laterRun = Files.writeString(dir.resolve("abc-2026-12-27_13-26-02-433.log"), "run 2");
+        Files.writeString(dir.resolve("abcd-2026-12-28_00-00-00-000.log"), "other owner");
+        // The previous run's exit line is written after the new run's file was created.
+        Files.setLastModifiedTime(earlierRun, FileTime.fromMillis(System.currentTimeMillis() + 60_000));
+
+        LogFileService service = new LogFileService(dir.toString());
+
+        assertThat(service.latest("abc")).contains(laterRun);
+        assertThat(service.history("abc")).extracting(LogFileService.LogFileEntry::filename)
+                .containsExactly(laterRun.getFileName().toString(), earlierRun.getFileName().toString(),
+                        legacyDay.getFileName().toString());
     }
 }

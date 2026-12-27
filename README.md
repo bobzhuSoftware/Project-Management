@@ -9,7 +9,7 @@ Local dashboard to register and operate the many side projects under `C:\Users\B
 - Process control: `ProcessBuilder` + `ProcessHandle.descendants()` + PowerShell port-kill fallback
 - Persistence: H2 file `./data/pm.mv.db`
 - Logs:
-  - Managed projects: per-process in-memory ring buffer (last 2000 lines) + per-day file under `./logs/` (named `<launchId>-<date>.log`, rolls over at midnight; files older than `pm.logs.retention-days` — default 14 — are deleted on startup and daily at 03:30)
+  - Managed projects: per-process in-memory ring buffer (last 2000 lines) + per-run file under `./logs/` (named `<launchId>-<yyyy-MM-dd_HH-mm-ss-SSS>.log` from the start time, so "Full log file" holds only the current/last run; files older than `pm.logs.retention-days` — default 14 — are deleted on startup and daily at 03:30)
   - PM backend itself: rolling file under `./logs/backend/pm-backend.log` (see **Backend logs** below)
 
 ## Run
@@ -89,7 +89,7 @@ so without this file the backend's stdout/stderr would be discarded and startup 
 impossible to diagnose. Check `./logs/backend/pm-backend.log` when the tray app misbehaves.
 
 The file lives in a `backend/` subfolder so it never mixes with managed-project logs
-(`./logs/<launchId>-<date>.log`), which the Logs API lists by launch-id prefix.
+(`./logs/<launchId>-<start-time>.log`), which the Logs API lists by launch-id prefix.
 
 > Tray mode runs the packaged fat jar, so config changes only take effect after a rebuild
 > (`build-tray.cmd` then `start-tray.cmd`). Dev mode picks it up on the next restart.

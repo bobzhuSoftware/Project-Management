@@ -58,7 +58,7 @@ public class LogsController {
         return emitter;
     }
 
-    /** The newest archived file, complete (not limited to the live buffer). */
+    /** The newest run's archived file, complete (not limited to the live buffer). */
     @GetMapping("/download")
     public ResponseEntity<Resource> downloadLatest(@PathVariable String id) {
         requireName(id);

@@ -17,7 +17,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Instant;
-import java.time.LocalDate;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.List;
@@ -33,22 +33,36 @@ public class ManagedProcess {
 
     private static final Charset GBK = Charset.forName("GBK");
 
+    private static final DateTimeFormatter FILE_STAMP =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss-SSS").withZone(ZoneId.systemDefault());
+
+    /**
+     * SSE event sent right before a log stream completes on purpose. Clients must close on it:
+     * EventSource otherwise treats the completion as a dropped connection and reconnects, replaying the log.
+     */
+    public static final String END_EVENT = "end";
+
     @Getter private final String projectId;
     @Getter private final Process process;
     @Getter private final long pid;
     @Getter private final Instant startedAt;
     @Getter private final RingBuffer logs;
-    /** Directory of the archived log files, named {@code <id>-<yyyy-MM-dd>.log}; null disables archiving. */
-    private final Path logDir;
+    /**
+     * This run's archived log file, {@code <id>-<yyyy-MM-dd_HH-mm-ss-SSS>.log} (local start time, so names
+     * sort chronologically); null when archiving is disabled. Each run gets its own file.
+     */
+    @Getter private final Path logFile;
 
     private final List<SseEmitter> subscribers = new CopyOnWriteArrayList<>();
     private final Thread pumpThread;
     private final Object fileLock = new Object();
-    /** Guarded by {@link #fileLock}: the open writer and the day it was opened for (rolls over at midnight). */
+    /** Guarded by {@link #fileLock}. */
     private BufferedWriter fileWriter;
-    private LocalDate fileDate;
+    private boolean fileOpened;
     private boolean fileDone;
     private volatile boolean closed = false;
+    /** Set once no more output will come; later subscribers get the buffer and then {@link #END_EVENT}. */
+    private volatile boolean ended = false;
     /** Last time the process produced a line of output (or its start time); lets the UI flag a stuck command. */
     @Getter private volatile Instant lastOutputAt;
     @Getter private volatile boolean cancelRequested = false;
@@ -61,7 +75,7 @@ public class ManagedProcess {
         this.startedAt = Instant.now();
         this.lastOutputAt = this.startedAt;
         this.logs = logs;
-        this.logDir = logDir;
+        this.logFile = logDir == null ? null : logDir.resolve(logFileName(projectId, startedAt));
 
         this.pumpThread = new Thread(this::pumpStdout, "pm-stdout-" + projectId);
         this.pumpThread.setDaemon(true);
@@ -83,6 +97,8 @@ public class ManagedProcess {
                 return;
             }
         }
+        // The process may have exited while replaying; its pump won't see this subscriber any more.
+        if (ended) endSubscriber(emitter);
     }
 
     public boolean isAlive() {
@@ -107,8 +123,8 @@ public class ManagedProcess {
 
     private void pumpStdout() {
         try (InputStream in = process.getInputStream()) {
-            // Create today's file up front so a silent process still has an archived log.
-            synchronized (fileLock) { writerForToday(); }
+            // Create the file up front so a silent process still has an archived log.
+            synchronized (fileLock) { writer(); }
 
             ByteArrayOutputStream lineBuf = new ByteArrayOutputStream(512);
             byte[] chunk = new byte[8192];
@@ -139,8 +155,8 @@ public class ManagedProcess {
                 fileDone = true;
             }
             broadcast(exitLine);
-            subscribers.forEach(SseEmitter::complete);
-            subscribers.clear();
+            ended = true;
+            endSubscribers();
         }
     }
 
@@ -173,27 +189,27 @@ public class ManagedProcess {
         }
     }
 
+    static String logFileName(String id, Instant startedAt) {
+        return id + "-" + FILE_STAMP.format(startedAt) + ".log";
+    }
+
     /**
-     * Returns the writer for today's file, rolling over to a new file when the date changes. If the
-     * file can't be opened the writer stays null until the next day, so a broken path isn't retried per line.
-     * Caller must hold {@link #fileLock}.
+     * Returns the writer for this run's file, opening it on first use. If the file can't be opened the
+     * writer stays null, so a broken path isn't retried per line. Caller must hold {@link #fileLock}.
      */
-    private BufferedWriter writerForToday() {
-        if (fileDone || logDir == null) return null;
-        LocalDate today = LocalDate.now();
-        if (today.equals(fileDate)) return fileWriter;
-        closeWriter();
-        fileDate = today;
-        Path file = logDir.resolve(projectId + "-" + today.format(DateTimeFormatter.ISO_DATE) + ".log");
+    private BufferedWriter writer() {
+        if (fileDone || logFile == null) return null;
+        if (fileOpened) return fileWriter;
+        fileOpened = true;
         try {
-            Files.createDirectories(logDir);
+            Files.createDirectories(logFile.getParent());
             fileWriter = Files.newBufferedWriter(
-                    file,
+                    logFile,
                     StandardCharsets.UTF_8,
                     StandardOpenOption.CREATE,
                     StandardOpenOption.APPEND);
         } catch (IOException e) {
-            log.warn("[{}] cannot open log file {}: {}", projectId, file, e.getMessage());
+            log.warn("[{}] cannot open log file {}: {}", projectId, logFile, e.getMessage());
         }
         return fileWriter;
     }
@@ -211,7 +227,7 @@ public class ManagedProcess {
 
     private void writeToFile(String line) {
         synchronized (fileLock) {
-            BufferedWriter w = writerForToday();
+            BufferedWriter w = writer();
             if (w == null) return;
             try {
                 w.write(DateTimeFormatter.ISO_INSTANT.format(Instant.now()));
@@ -243,8 +259,24 @@ public class ManagedProcess {
 
     public void close() {
         closed = true;
-        subscribers.forEach(SseEmitter::complete);
-        subscribers.clear();
+        ended = true;
+        endSubscribers();
+    }
+
+    private void endSubscribers() {
+        for (SseEmitter emitter : subscribers) endSubscriber(emitter);
+    }
+
+    /**
+     * Sends {@link #END_EVENT} and completes the stream. Only the caller that removes the emitter
+     * does so, so a subscriber racing with process exit is ended exactly once.
+     */
+    private void endSubscriber(SseEmitter emitter) {
+        if (!subscribers.remove(emitter)) return;
+        try {
+            emitter.send(SseEmitter.event().name(END_EVENT).data(""));
+            emitter.complete();
+        } catch (Exception ignored) {}
     }
 
     private static String stripAnsi(String s) {
